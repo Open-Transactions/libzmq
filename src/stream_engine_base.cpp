@@ -209,6 +209,11 @@ void zmq::stream_engine_base_t::unplug ()
 }
 
 #ifdef ZMQ_HAVE_IROH
+void zmq::stream_engine_base_t::notify_iroh_eviction ()
+{
+    _socket->event_disconnected (_endpoint_uri_pair, _s);
+}
+
 extern "C" void zmi_linger (void *, int);
 void zmq::stream_engine_base_t::begin_linger (int linger_)
 {

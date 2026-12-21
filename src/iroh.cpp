@@ -98,7 +98,6 @@ void iroh_listener_t::in_event ()
     tune_bridge (fd, options);
     options_t snapshot (options);
     snapshot.iroh.stream.reset (control, zmi_release);
-    snapshot.iroh.accepted_fd = fd;
     snapshot.iroh.accepted (peer);
     endpoint_uri_pair_t pair (_endpoint, snapshot.iroh.remote (),
                               endpoint_type_bind);

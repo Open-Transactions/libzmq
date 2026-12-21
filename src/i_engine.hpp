@@ -36,6 +36,7 @@ struct i_engine
     virtual void terminate () = 0;
 #ifdef ZMQ_HAVE_IROH
     virtual void begin_linger (int) {}
+    virtual void notify_iroh_eviction () {}
 #endif
 
     //  This method is called by the session to signalise that more

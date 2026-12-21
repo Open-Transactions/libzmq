@@ -375,7 +375,7 @@ static void routing (int mode)
     CHECK (!zmq_close (dealer));
     CHECK (!zmq_ctx_term (c));
 }
-static void duplicate_route (bool handover)
+static void duplicate_route (bool handover, bool outbound = false)
 {
     void *c = context (), *router = sock (c, ZMQ_ROUTER, 22),
          *a = sock (c, ZMQ_DEALER, 23), *b = sock (c, ZMQ_DEALER, 24);
@@ -389,13 +389,18 @@ static void duplicate_route (bool handover)
     CHECK (!zmq_connect (rm, "inproc://router-events"));
     set (router, ZMQ_ROUTER_HANDOVER, handover ? 1 : 0);
     set (router, ZMQ_ROUTER_MANDATORY, 1);
-    CHECK (!zmq_bind (router, "iroh://*"));
+    if (!outbound)
+        CHECK (!zmq_bind (router, "iroh://*"));
+    set (router, ZMQ_RECONNECT_IVL, -1);
     for (void *client : {a, b}) {
-        hint (client, router);
         set (client, ZMQ_RECONNECT_IVL, -1);
         CHECK (!zmq_setsockopt (client, ZMQ_ROUTING_ID, "same", 4));
-        CHECK (
-          !zmq_connect (client, text (router, ZMQ_LAST_ENDPOINT).c_str ()));
+        void *listener = outbound ? client : router;
+        void *dialer = outbound ? router : client;
+        if (outbound)
+            CHECK (!zmq_bind (listener, "iroh://*"));
+        hint (dialer, listener);
+        CHECK (!zmq_connect (dialer, text (listener, ZMQ_LAST_ENDPOINT).c_str ()));
         if (client == a) {
             send_frame (a, "initial");
             CHECK (recv_frame (router) == "same");
@@ -604,6 +609,8 @@ int main (int argc, char **argv)
     RUN (routing (2));
     RUN (duplicate_route (false));
     RUN (duplicate_route (true));
+    RUN (duplicate_route (false, true));
+    RUN (duplicate_route (true, true));
     RUN (retry ());
     RUN (patterns (ZMQ_PAIR, ZMQ_PAIR));
     RUN (patterns (ZMQ_PUSH, ZMQ_PULL));

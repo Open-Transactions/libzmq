@@ -275,9 +275,8 @@ void zmq::session_base_t::pipe_terminated (pipe_t *pipe_)
 #ifdef ZMQ_HAVE_IROH
             // Do this before acknowledging termination to the owner. The
             // socket might already be destroyed in the engine destructor.
-            if (options.iroh.inbound)
-                _socket->event_disconnected (_engine->get_endpoint (),
-                                             options.iroh.accepted_fd);
+            if (options.iroh.port && options.type == ZMQ_ROUTER)
+                _engine->notify_iroh_eviction ();
 #endif
             _engine->terminate ();
             _engine = NULL;
