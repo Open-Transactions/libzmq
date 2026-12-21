@@ -20,7 +20,35 @@ pub(super) use tokio::net::UnixStream as AsyncStream;
 
 #[cfg(unix)]
 pub(super) fn pair() -> io::Result<(Stream, Stream)> {
-    Stream::pair()
+    let (a, b) = Stream::pair()?;
+    #[cfg(target_vendor = "apple")]
+    {
+        prevent_sigpipe(&a)?;
+        prevent_sigpipe(&b)?;
+    }
+    Ok((a, b))
+}
+
+// The Rust static library runs inside a C application, which may retain
+// SIGPIPE's default action. Protect both ends before publishing either one.
+#[cfg(target_vendor = "apple")]
+fn prevent_sigpipe(socket: &impl AsRawFd) -> io::Result<()> {
+    let enabled: libc::c_int = 1;
+    // SAFETY: the descriptor is borrowed and enabled lives through setsockopt.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&raw const enabled).cast(),
+            std::mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 #[cfg(windows)]
@@ -55,6 +83,8 @@ fn finish_pair(listener: TcpListener, client: TcpStream) -> io::Result<(TcpStrea
 pub(super) fn signals() -> io::Result<(Signal, Signal)> {
     #[cfg(unix)]
     let (a, b) = Signal::pair()?;
+    #[cfg(target_vendor = "apple")]
+    prevent_sigpipe(&b)?;
     #[cfg(windows)]
     let (a, b) = pair()?;
     a.set_nonblocking(true)?;
@@ -106,6 +136,29 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::Shutdown;
     use std::time::Duration;
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn apple_socket_pairs_suppress_sigpipe_on_every_writer() {
+        let (a, b) = pair().unwrap();
+        let (_reader, writer) = signals().unwrap();
+        for fd in [a.as_raw_fd(), b.as_raw_fd(), writer.as_raw_fd()] {
+            let mut enabled: libc::c_int = 0;
+            let mut len = std::mem::size_of_val(&enabled) as libc::socklen_t;
+            // SAFETY: the live sockets own the descriptors and the buffer is a c_int.
+            let rc = unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_NOSIGPIPE,
+                    (&raw mut enabled).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            assert_eq!(enabled, 1);
+        }
+    }
 
     #[test]
     fn a_different_loopback_client_cannot_supply_the_accepted_half() {
