@@ -24,15 +24,24 @@ pub(super) fn pair() -> io::Result<(Stream, Stream)> {
 }
 
 #[cfg(windows)]
-pub(super) fn pair() -> io::Result<(Stream, Stream)> {
-    use std::net::{Ipv4Addr, TcpListener};
+pub(super) use loopback_pair as pair;
 
+#[cfg(any(windows, test))]
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+#[cfg(any(windows, test))]
+pub(super) fn loopback_pair() -> io::Result<(TcpStream, TcpStream)> {
     // Only expose an ephemeral loopback listener during pair creation.
     // Verify both addresses before either end carries data. A racing local
     // connection must never become an authenticated Iroh peer.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let addr = listener.local_addr()?;
-    let client = Stream::connect_timeout(&addr, std::time::Duration::from_secs(2))?;
+    let client = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))?;
+    finish_pair(listener, client)
+}
+
+#[cfg(any(windows, test))]
+fn finish_pair(listener: TcpListener, client: TcpStream) -> io::Result<(TcpStream, TcpStream)> {
     listener.set_nonblocking(true)?;
     let (server, peer) = listener.accept()?;
     if peer != client.local_addr()? || server.local_addr()? != client.peer_addr()? {
@@ -57,7 +66,7 @@ pub(super) fn notify(s: &Signal) -> io::Result<()> {
     #[cfg(unix)]
     let n = s.send(&[1])?;
     #[cfg(windows)]
-    let n = std::io::Write::write(&mut &*s, &[1])?;
+    let n = std::io::Write::write(&mut { s }, &[1])?;
     if n == 1 {
         Ok(())
     } else {
@@ -69,7 +78,7 @@ pub(super) fn consume(s: &Signal) -> io::Result<()> {
     #[cfg(unix)]
     let n = s.recv(&mut [0])?;
     #[cfg(windows)]
-    let n = std::io::Read::read(&mut &*s, &mut [0])?;
+    let n = std::io::Read::read(&mut { s }, &mut [0])?;
     if n == 1 {
         Ok(())
     } else {
@@ -89,4 +98,44 @@ pub(super) fn transfer(s: Stream) -> Socket {
     return s.into_raw_fd();
     #[cfg(windows)]
     return s.into_raw_socket();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::time::Duration;
+
+    #[test]
+    fn a_different_loopback_client_cannot_supply_the_accepted_half() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let _first = TcpStream::connect(address).unwrap();
+        let ours = TcpStream::connect(address).unwrap();
+        assert_eq!(
+            finish_pair(listener, ours).unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+    }
+
+    #[test]
+    fn loopback_half_close_drains_and_preserves_reverse_traffic() {
+        let (mut left, mut right) = loopback_pair().unwrap();
+        for side in [&left, &right] {
+            assert!(side.local_addr().unwrap().ip().is_loopback());
+            assert!(side.nodelay().unwrap());
+            side.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        }
+        left.write_all(b"tail").unwrap();
+        left.shutdown(Shutdown::Write).unwrap();
+        let mut data = Vec::new();
+        right.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"tail");
+        right.write_all(b"reply").unwrap();
+        right.shutdown(Shutdown::Write).unwrap();
+        data.clear();
+        left.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"reply");
+    }
 }

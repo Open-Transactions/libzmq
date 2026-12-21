@@ -422,19 +422,17 @@ mod tests {
         };
         for _ in 0..4 {
             for i in 0..MAX_PENDING {
-                assert!(queue.send(Err(i as i32 + 1)));
+                assert!(queue.send(Err(i as i32 + 1000)));
             }
             assert!(!queue.send(Err(libc::ENOBUFS)));
             for i in 0..MAX_PENDING {
                 let deadline = std::time::Instant::now() + Duration::from_secs(2);
                 loop {
-                    let before = queue.items.lock().len();
                     let err = queue.take(&reader).err();
-                    if queue.items.lock().len() < before {
-                        assert_eq!(err, Some(i as i32 + 1));
+                    if err != Some(libc::EAGAIN) {
+                        assert_eq!(err, Some(i as i32 + 1000));
                         break;
                     }
-                    assert_eq!(err, Some(libc::EAGAIN));
                     assert!(std::time::Instant::now() < deadline);
                     std::thread::yield_now();
                 }

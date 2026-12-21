@@ -1377,6 +1377,11 @@ if(ZMQ_BUILD_FRAMEWORK)
 endif()
 
 option(ENABLE_PRECOMPILED "Enable precompiled headers, if possible" ON)
+# The legacy PCH rules emit one shared precompiled.hpp output for both
+# targets and form a dependency cycle with Ninja's C++ module scanner.
+if(ENABLE_IROH AND MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+  set(ENABLE_PRECOMPILED OFF)
+endif()
 if(MSVC AND ENABLE_PRECOMPILED)
   # default for all sources is to use precompiled headers
   foreach(source ${sources})
