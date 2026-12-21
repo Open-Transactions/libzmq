@@ -105,7 +105,9 @@ bool zmq::zmtp_engine_t::handshake ()
     // Earlier greetings bypass mechanism negotiation and thus Iroh ZAP.
     if (!_options.iroh.peer_z85.empty ()
         && (unversioned || _greeting_recv[revision_pos] != 3
-            || _greeting_recv[minor_pos] != 1)) {
+            || _greeting_recv[minor_pos] < 1)) {
+        socket ()->event_handshake_failed_protocol (
+          session ()->get_endpoint (), ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED);
         error (protocol_error);
         return false;
     }

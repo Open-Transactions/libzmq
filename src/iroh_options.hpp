@@ -28,7 +28,7 @@ struct iroh_options_t
     int discovery = 7, mode = 1, random = 0, handover = 0;
     std::string url, addr, relay, peer_z85, service;
     bool inbound = false;
-    bool probe = false;
+    int accepted_fd = -1;
     std::shared_ptr<iroh_port_t> port;
     std::shared_ptr<void> stream;
     ~iroh_options_t ();

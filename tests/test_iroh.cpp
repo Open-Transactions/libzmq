@@ -268,6 +268,7 @@ static void enforce ()
     set (p, ZMQ_RECONNECT_IVL, -1);
     CHECK (!zmq_bind (s, "iroh://*/denied"));
     event (m, ZMQ_EVENT_LISTENING);
+    hint (p, s);
     CHECK (!zmq_connect (p, text (s, ZMQ_LAST_ENDPOINT).c_str ()));
     // The peer may be rejected before PUSH can enqueue any data.
     const int sent = zmq_send (p, "denied", 6, ZMQ_DONTWAIT);
@@ -345,12 +346,13 @@ static void routing (int mode)
 {
     void *c = context (), *router = sock (c, ZMQ_ROUTER, 42),
          *dealer = sock (c, ZMQ_DEALER, 43);
-    set (router, ZMQ_PROBE_ROUTER, 1);
+    set (router, ZMQ_ROUTER_NOTIFY, ZMQ_NOTIFY_CONNECT);
     if (mode == 1)
         set (dealer, ZMQ_IROH_RANDOM_ROUTING_ID, 1);
     if (mode == 2)
         CHECK (!zmq_setsockopt (dealer, ZMQ_ROUTING_ID, "custom", 6));
     CHECK (!zmq_bind (router, "iroh://*"));
+    hint (dealer, router);
     CHECK (!zmq_connect (dealer, text (router, ZMQ_LAST_ENDPOINT).c_str ()));
     std::string id = recv_frame (router);
     CHECK (recv_frame (router) == "");
@@ -375,10 +377,15 @@ static void duplicate_route (bool handover)
     CHECK (!zmq_socket_monitor (handover ? a : b, "inproc://handover",
                                 ZMQ_EVENT_DISCONNECTED));
     CHECK (!zmq_connect (m, "inproc://handover"));
+    void *rm = sock (c, ZMQ_PAIR, 0);
+    CHECK (!zmq_socket_monitor (router, "inproc://router-events",
+                                ZMQ_EVENT_DISCONNECTED));
+    CHECK (!zmq_connect (rm, "inproc://router-events"));
     set (router, ZMQ_ROUTER_HANDOVER, handover ? 1 : 0);
     set (router, ZMQ_ROUTER_MANDATORY, 1);
     CHECK (!zmq_bind (router, "iroh://*"));
     for (void *client : {a, b}) {
+        hint (client, router);
         set (client, ZMQ_RECONNECT_IVL, -1);
         CHECK (!zmq_setsockopt (client, ZMQ_ROUTING_ID, "same", 4));
         CHECK (
@@ -394,6 +401,8 @@ static void duplicate_route (bool handover)
                               {m, 0, ZMQ_POLLIN, 0}};
     CHECK (zmq_poll (items, 2, 3500) == 1);
     event (m, ZMQ_EVENT_DISCONNECTED);
+    event (rm, ZMQ_EVENT_DISCONNECTED);
+    CHECK (!zmq_close (rm));
     send_frame (router, "same", ZMQ_SNDMORE);
     send_frame (router, "winner");
     CHECK (recv_frame (handover ? b : a) == "winner");
@@ -401,6 +410,44 @@ static void duplicate_route (bool handover)
     CHECK (!zmq_close (a));
     CHECK (!zmq_close (b));
     CHECK (!zmq_close (router));
+    CHECK (!zmq_ctx_term (c));
+}
+static void probe_router (bool iroh)
+{
+    void *c = context (), *r = sock (c, ZMQ_ROUTER, 10),
+         *p = sock (c, ZMQ_ROUTER, 11);
+    set (p, ZMQ_PROBE_ROUTER, 1);
+    CHECK (!zmq_bind (r, iroh ? "iroh://*/probe" : "tcp://127.0.0.1:*"));
+    if (iroh)
+        hint (p, r);
+    CHECK (!zmq_connect (p, text (r, ZMQ_LAST_ENDPOINT).c_str ()));
+    std::string id = recv_frame (r);
+    CHECK (iroh ? id == binary (p) : id.size () == 5);
+    CHECK (get (r, ZMQ_RCVMORE) == 1);
+    CHECK (recv_frame (r).empty ());
+    send_frame (r, id, ZMQ_SNDMORE);
+    send_frame (r, "reply");
+    CHECK (!recv_frame (p).empty ());
+    CHECK (recv_frame (p) == "reply");
+    CHECK (!zmq_close (p));
+    CHECK (!zmq_close (r));
+    CHECK (!zmq_ctx_term (c));
+}
+static void same_context_unreachable ()
+{
+    void *c = context (), *r = sock (c, ZMQ_PAIR, 10),
+         *p = sock (c, ZMQ_PAIR, 11);
+    CHECK (!zmq_bind (r, "iroh://*/no-shortcut"));
+    CHECK (!zmq_setsockopt (p, ZMQ_IROH_CONNECT_ADDR, "127.0.0.1:1", 12));
+    set (p, ZMQ_HANDSHAKE_IVL, 100);
+    set (p, ZMQ_RECONNECT_IVL, -1);
+    set (r, ZMQ_RCVTIMEO, 350);
+    CHECK (!zmq_connect (p, text (r, ZMQ_LAST_ENDPOINT).c_str ()));
+    send_frame (p, "unreachable");
+    char b;
+    FAILS (zmq_recv (r, &b, 1, 0), EAGAIN);
+    CHECK (!zmq_close (p));
+    CHECK (!zmq_close (r));
     CHECK (!zmq_ctx_term (c));
 }
 static void pending_shutdown ()
@@ -470,6 +517,9 @@ int main ()
     RUN (zap (400));
     RUN (zap (500));
     RUN (enforce ());
+    RUN (probe_router (false));
+    RUN (probe_router (true));
+    RUN (same_context_unreachable ());
     RUN (routing (0));
     RUN (routing (1));
     RUN (routing (2));

@@ -55,7 +55,9 @@ impl Drop for Registry {
     }
 }
 
+const MAX_PENDING: usize = 128;
 struct Service {
+    pending: Arc<tokio::sync::Semaphore>,
     queue: Arc<Queue>,
     timeout: Duration,
     cancel: CancellationToken,
@@ -67,20 +69,51 @@ struct Queue {
     items: Mutex<std::collections::VecDeque<Result<Ready, i32>>>,
 }
 impl Queue {
-    fn send(&self, item: Result<Ready, i32>) -> bool {
-        let mut items = self.items.lock();
-        if self.closed.load(Ordering::Acquire) || items.len() >= 128 {
-            return false;
-        }
+    // Leave one datagram readable until the last item has been removed.
+    // The same lock serializes signal transitions and queue mutations.
+    fn signal(&self) -> bool {
         loop {
             match self.signal.send(&[1]) {
-                Ok(_) => break,
+                Ok(_) => return true,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return false,
             }
         }
+    }
+
+    fn send(&self, item: Result<Ready, i32>) -> bool {
+        let mut items = self.items.lock();
+        if self.closed.load(Ordering::Acquire)
+            || items.len() >= MAX_PENDING
+            || (items.is_empty() && !self.signal())
+        {
+            return false;
+        }
         items.push_back(item);
         true
+    }
+
+    // A dialer has a single outstanding attempt. Publish the local half
+    // under its queue lock and roll it back if listener admission fails.
+    fn send_pair(&self, local: Ready, listener: &Self, remote: Ready) -> Result<(), i32> {
+        let mut items = self.items.lock();
+        if !items.is_empty() || !self.signal() {
+            return Err(libc::ENOBUFS);
+        }
+        if listener.send(Ok(remote)) {
+            items.push_back(Ok(local));
+        } else {
+            items.push_back(Err(libc::ECONNREFUSED));
+        }
+        Ok(())
+    }
+
+    fn take(&self, reader: &UnixDatagram) -> Result<Ready, i32> {
+        let mut items = self.items.lock();
+        if items.len() <= 1 {
+            reader.recv(&mut [0]).map_err(errno)?;
+        }
+        items.pop_front().ok_or(libc::EAGAIN)?
     }
 }
 struct Port {
@@ -176,6 +209,7 @@ fn open(reg: &Registry, c: &Config, remote: Option<Key>, service: &str) -> Resul
     reader.set_nonblocking(true).map_err(errno)?;
     signal.set_nonblocking(true).map_err(errno)?;
     let service = Arc::new(Service {
+        pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING)),
         queue: Arc::new(Queue {
             signal,
             closed: AtomicBool::new(false),
@@ -304,14 +338,7 @@ extern "C" fn zmi_dial(port: &Port) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn zmi_take(port: &Port, peer: &mut Key, control: &mut *mut network::Control) -> i32 {
     guard(|| {
-        port.reader.recv(&mut [0]).map_err(errno)?;
-        let ready = port
-            .service
-            .queue
-            .items
-            .lock()
-            .pop_front()
-            .ok_or(libc::EAGAIN)??;
+        let ready = port.service.queue.take(&port.reader)?;
         *peer = ready.peer;
         *control = Box::into_raw(Box::new(ready.control));
         Ok(ready.stream.into_raw_fd())
@@ -353,4 +380,99 @@ extern "C" fn zmi_tracing(enable: bool) -> bool {
         });
     }
     TRACING.get().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_wakeup_covers_a_full_queue_and_rearms() {
+        let (reader, signal) = UnixDatagram::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        signal.set_nonblocking(true).unwrap();
+        let queue = Queue {
+            signal,
+            closed: AtomicBool::new(false),
+            items: Mutex::default(),
+        };
+        for _ in 0..4 {
+            for i in 0..MAX_PENDING {
+                assert!(queue.send(Err(i as i32 + 1)));
+            }
+            assert!(!queue.send(Err(libc::ENOBUFS)));
+            for i in 0..MAX_PENDING {
+                assert_eq!(queue.take(&reader).err(), Some(i as i32 + 1));
+            }
+            assert_eq!(
+                reader.recv(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
+    #[test]
+    fn stalled_streams_do_not_block_a_sibling_service() {
+        let mut ptr = std::ptr::null_mut();
+        assert_eq!(zmi_new(&mut ptr), 0);
+        let registry = unsafe { Box::from_raw(ptr) };
+        let config = Config {
+            secret: [41; 32],
+            discovery: 0,
+            mode: 0,
+            handover: 0,
+            timeout: 60000,
+            window: 0,
+            url: c"".as_ptr(),
+            addr: c"".as_ptr(),
+            relay: c"".as_ptr(),
+        };
+        let a = open(&registry, &config, None, "stalled").unwrap();
+        let b = open(&registry, &config, None, "healthy").unwrap();
+        assert!(Arc::ptr_eq(&a.node, &b.node));
+        registry.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(45), async {
+                let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                    .relay_mode(iroh::RelayMode::Disabled)
+                    .bind()
+                    .await
+                    .unwrap();
+                let server = a.node.endpoint().await.unwrap();
+                let port = server
+                    .bound_sockets()
+                    .into_iter()
+                    .find(SocketAddr::is_ipv4)
+                    .unwrap()
+                    .port();
+                let target = iroh::EndpointAddr::new(server.id())
+                    .with_ip_addr(([127, 0, 0, 1], port).into());
+                let mut held = Vec::new();
+                for _ in 0..MAX_PENDING {
+                    held.push(client.connect(target.clone(), &a.alpn).await.unwrap());
+                }
+                while a.service.pending.available_permits() != 0 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                let peer = client.connect(target, &b.alpn).await.unwrap();
+                let (mut tx, _rx) = peer.open_bi().await.unwrap();
+                tx.write_all(b"healthy").await.unwrap();
+                let ready = loop {
+                    match b.service.queue.take(&b.reader) {
+                        Ok(ready) => break ready,
+                        Err(libc::EAGAIN) => tokio::time::sleep(Duration::from_millis(2)).await,
+                        Err(e) => panic!("admission failed {e}"),
+                    }
+                };
+                assert_eq!(ready.peer, *client.id().as_bytes());
+                assert_eq!(a.service.pending.available_permits(), 0);
+                assert_eq!(b.service.pending.available_permits(), MAX_PENDING - 1);
+                drop(ready);
+                assert_eq!(b.service.pending.available_permits(), MAX_PENDING);
+                drop(held);
+                client.close().await;
+            })
+            .await
+            .unwrap();
+        });
+    }
 }

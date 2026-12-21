@@ -254,8 +254,6 @@ int iroh_options_t::open (iroh_context_t &ctx, options_t &o)
     if (fd < 0)
         return fail (-fd);
     port->fd = fd;
-    if (probe)
-        o.router_notify |= ZMQ_NOTIFY_CONNECT;
     o.mechanism = ZMQ_NULL;
     o.as_server = false;
     if (!o.routing_id_size && !random) {

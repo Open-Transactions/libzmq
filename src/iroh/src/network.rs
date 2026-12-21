@@ -119,7 +119,7 @@ async fn accept(ep: Endpoint, node: Weak<Node>, cancel: CancellationToken) {
             Some(_) = pending.join_next(), if !pending.is_empty() => {},
             incoming = ep.accept() => {
                 let Some(incoming) = incoming else { break };
-                if pending.len() >= 128 {
+                if pending.len() >= MAX_PENDING {
                     incoming.refuse();
                     continue;
                 }
@@ -131,7 +131,7 @@ async fn accept(ep: Endpoint, node: Weak<Node>, cancel: CancellationToken) {
 
 async fn route(incoming: iroh::endpoint::Incoming, node: Weak<Node>) {
     let started = tokio::time::Instant::now();
-    let Ok(Ok(conn)) = timeout(Duration::from_secs(30), incoming.into_future()).await else {
+    let Ok(Ok(conn)) = timeout(Duration::from_secs(5), incoming.into_future()).await else {
         return;
     };
     let Some(svc) = node
@@ -140,6 +140,23 @@ async fn route(incoming: iroh::endpoint::Incoming, node: Weak<Node>) {
     else {
         return;
     };
+    // Release the shared TLS slot immediately after ALPN selection. A
+    // stalled stream or ZAP exchange now consumes only its own service quota.
+    let Ok(permit) = svc.pending.clone().try_acquire_owned() else {
+        svc.queue.send(Err(libc::ENOBUFS));
+        return;
+    };
+    let Some(owner) = node.upgrade() else { return };
+    owner.tasks.spawn(admit(node, conn, svc, permit, started));
+}
+
+async fn admit(
+    node: Weak<Node>,
+    conn: Connection,
+    svc: Arc<Service>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    started: tokio::time::Instant,
+) {
     conn.set_receive_window(VarInt::from_u64(svc.window).unwrap());
     let streams = tokio::select! {
         _ = svc.cancel.cancelled() => return,
@@ -148,7 +165,10 @@ async fn route(incoming: iroh::endpoint::Incoming, node: Weak<Node>) {
     let ready = match streams {
         Ok(Ok(streams)) => {
             let Some(node) = node.upgrade() else { return };
-            bridge(node, conn, streams)
+            bridge(node, conn, streams).map(|mut ready| {
+                ready.control.admission = Some(permit);
+                ready
+            })
         }
         Ok(Err(_)) => Err(libc::ECONNABORTED),
         Err(_) => Err(libc::ETIMEDOUT),
@@ -167,7 +187,14 @@ fn pair() -> Result<(UnixStream, UnixStream), i32> {
 // shutdown request means an error, rejection or a discarded queue entry.
 #[derive(Default)]
 pub(super) struct Control {
+    // Held until the session is ready or its owner reaps the rejection.
+    admission: Option<tokio::sync::OwnedSemaphorePermit>,
     closing: Option<tokio::sync::oneshot::Sender<(tokio::time::Instant, i32)>>,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn zmi_admitted(control: &mut Control) {
+    control.admission.take();
 }
 
 #[unsafe(no_mangle)]
@@ -193,6 +220,7 @@ fn bridge(
     let (closing, deadline) = tokio::sync::oneshot::channel();
     let control = Control {
         closing: Some(closing),
+        admission: None,
     };
     // Retain the node until QUIC acknowledges the FIN. Port removal and
     // cancellation of incoming handshakes must not truncate queued writes.
@@ -230,35 +258,35 @@ fn bridge(
 impl Port {
     pub fn dial(&self) -> Result<(), i32> {
         let peer = self.remote.ok_or(libc::EINVAL)?;
-        let local = self
-            .directory
-            .lock()
-            .get(&(peer, self.alpn.clone()))
-            .and_then(Weak::upgrade);
-        if let Some(svc) = local {
-            let (stream, other) = pair()?;
-            if svc.cancel.is_cancelled()
-                || !svc.queue.send(Ok(Ready {
-                    stream: other,
-                    control: Control::default(),
-                    peer: self.node.profile.id,
-                }))
-            {
-                return Err(libc::ECONNREFUSED);
-            }
-            return self
-                .service
-                .queue
-                .send(Ok(Ready {
-                    stream,
-                    peer,
-                    control: Control::default(),
-                }))
-                .then_some(())
-                .ok_or(libc::ENOBUFS);
-        }
+        // An Iroh endpoint cannot dial its own identity. All distinct
+        // identities, even inside one context, must negotiate QUIC and ALPN.
         if peer == self.node.profile.id {
-            return Err(libc::ECONNREFUSED);
+            let svc = self
+                .directory
+                .lock()
+                .get(&(peer, self.alpn.clone()))
+                .and_then(Weak::upgrade)
+                .ok_or(libc::ECONNREFUSED)?;
+            let (stream, other) = pair()?;
+            let local = Ready {
+                stream,
+                peer,
+                control: Control::default(),
+            };
+            let remote = Ready {
+                stream: other,
+                peer,
+                control: Control {
+                    admission: Some(
+                        svc.pending
+                            .clone()
+                            .try_acquire_owned()
+                            .map_err(|_| libc::ENOBUFS)?,
+                    ),
+                    closing: None,
+                },
+            };
+            return self.service.queue.send_pair(local, &svc.queue, remote);
         }
         let mut target = EndpointAddr::new(PublicKey::from_bytes(&peer).map_err(|_| libc::EINVAL)?);
         if let Some(a) = self.direct {

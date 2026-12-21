@@ -1213,11 +1213,6 @@ int zmq::socket_base_t::connect_internal (const char *endpoint_uri_)
         errno_assert (rc == 0);
 
         //  Attach local end of the pipe to the socket object.
-#ifdef ZMQ_HAVE_IROH
-        if (snapshot)
-            new_pipes[0]->set_endpoint_pair (
-              make_unconnected_connect_endpoint_pair (endpoint_uri_));
-#endif
         attach_pipe (new_pipes[0], subscribe_to_all, true);
         newpipe = new_pipes[0];
 

@@ -50,11 +50,7 @@ void zmq::router_t::xattach_pipe (pipe_t *pipe_,
 
     zmq_assert (pipe_);
 
-    if (_probe_router
-#ifdef ZMQ_HAVE_IROH
-        && pipe_->get_endpoint_pair ().identifier ().compare (0, 7, "iroh://") != 0
-#endif
-    ) {
+    if (_probe_router) {
         msg_t probe_msg;
         int rc = probe_msg.init ();
         errno_assert (rc == 0);
@@ -107,9 +103,6 @@ int zmq::router_t::xsetsockopt (int option_,
         case ZMQ_PROBE_ROUTER:
             if (is_int && value >= 0) {
                 _probe_router = (value != 0);
-#ifdef ZMQ_HAVE_IROH
-                options.iroh.probe = _probe_router;
-#endif
                 return 0;
             }
             break;

@@ -3,6 +3,7 @@
 #include "precompiled.hpp"
 #ifdef ZMQ_HAVE_IROH
 #include "iroh.hpp"
+extern "C" void zmi_admitted (void *);
 #endif
 #include <new>
 #include "macros.hpp"
@@ -270,6 +271,13 @@ void zmq::session_base_t::pipe_terminated (pipe_t *pipe_)
 #endif
               )) {
         if (_engine) {
+#ifdef ZMQ_HAVE_IROH
+            // Do this before acknowledging termination to the owner. The
+            // socket might already be destroyed in the engine destructor.
+            if (options.iroh.inbound)
+                _socket->event_disconnected (_engine->get_endpoint (),
+                                             options.iroh.accepted_fd);
+#endif
             _engine->terminate ();
             _engine = NULL;
         }
@@ -406,6 +414,10 @@ void zmq::session_base_t::process_attach (i_engine *engine_)
 
 void zmq::session_base_t::engine_ready ()
 {
+#ifdef ZMQ_HAVE_IROH
+    if (options.iroh.inbound && options.iroh.stream)
+        zmi_admitted (options.iroh.stream.get ());
+#endif
     //  Create the pipe if it does not exist yet.
     if (!_pipe && !is_terminating ()) {
         object_t *parents[2] = {this, _socket};
