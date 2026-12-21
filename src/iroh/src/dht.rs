@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 // ISC License
 //
 // Copyright (c) 2026 Patrik Wenger

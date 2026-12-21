@@ -1279,19 +1279,30 @@ if(ENABLE_IROH)
   list(APPEND cxx-sources iroh.cpp iroh_options.cpp)
   set(IROH_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/iroh" CACHE PATH "Cargo build directory")
   set(iroh_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/iroh")
-  set(iroh_profile release)
-  set(iroh_flags --release)
-  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  # Resolve the Cargo profile per configuration for Xcode and Ninja Multi-Config.
+  if(CMAKE_CONFIGURATION_TYPES)
+    if(CMAKE_VERSION VERSION_LESS 3.20)
+      message(FATAL_ERROR "Multi-config Iroh builds need CMake 3.20 or later")
+    endif()
+    set(iroh_profile "$<IF:$<CONFIG:Debug>,debug,release>")
+    set(iroh_cargo_profile "$<IF:$<CONFIG:Debug>,dev,release>")
+  elseif(NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(iroh_profile debug)
-    set(iroh_flags "")
+    set(iroh_cargo_profile dev)
+  else()
+    set(iroh_profile release)
+    set(iroh_cargo_profile release)
   endif()
+  set(iroh_build "${CMAKE_COMMAND}" -E env ${iroh_env} "${IROH_CARGO}" build --locked
+      --profile "${iroh_cargo_profile}" --manifest-path "${iroh_dir}/Cargo.toml" --target-dir "${IROH_TARGET_DIR}")
   set(iroh_archive "${IROH_TARGET_DIR}/${iroh_profile}/libzmq_iroh.a")
   add_custom_command(OUTPUT "${iroh_archive}"
-    COMMAND "${CMAKE_COMMAND}" -E env ${iroh_env} "${IROH_CARGO}" build --locked ${iroh_flags} --manifest-path "${iroh_dir}/Cargo.toml"
-            --target-dir "${IROH_TARGET_DIR}"
+    COMMAND ${iroh_build} --lib
     DEPENDS src/iroh/Cargo.toml src/iroh/Cargo.lock src/iroh/src/lib.rs src/iroh/src/network.rs src/iroh/src/dht.rs
     VERBATIM)
   add_custom_target(iroh_adapter DEPENDS "${iroh_archive}")
+  install(FILES "${iroh_dir}/NOTICE" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/libzmq"
+          RENAME iroh-NOTICE)
 endif()
 
 foreach(source ${cxx-sources})

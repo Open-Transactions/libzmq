@@ -356,16 +356,23 @@ extern "C" fn zmi_valid_key(key: &Key) -> bool {
 unsafe extern "C" fn zmi_valid_text(s: *const c_char, kind: i32) -> i32 {
     guard(|| {
         let v = unsafe { string(s) }?;
-        match kind {
-            1 => {
-                url(v)?;
-            }
-            2 => {
-                address(v)?;
-            }
-            _ => {}
+        if kind == 2 {
+            address(v)?;
         }
         Ok(0)
+    })
+}
+// Use the same canonical URL for option readback and node pooling.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zmi_url(s: *const c_char, out: *mut u8, capacity: usize) -> i32 {
+    guard(|| {
+        let parsed = url(unsafe { string(s) }?)?.ok_or(libc::EINVAL)?;
+        let bytes = parsed.as_str().trim_end_matches('/').as_bytes();
+        let len = i32::try_from(bytes.len()).map_err(|_| libc::EINVAL)?;
+        if !out.is_null() && bytes.len() <= capacity {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        }
+        Ok(len)
     })
 }
 static TRACING: OnceLock<()> = OnceLock::new();

@@ -20,6 +20,7 @@ void zmi_drop (void *);
 void zmi_public (const unsigned char *, unsigned char *);
 bool zmi_valid_key (const unsigned char *);
 int zmi_valid_text (const char *, int);
+int zmi_url (const char *, char *, size_t);
 bool zmi_tracing (bool);
 }
 namespace zmq
@@ -79,7 +80,10 @@ int iroh_options_t::set (int opt, const void *v, size_t n, bool ctx)
             return fail ();
         secret = seed;
         clear_seed (seed.data ());
-        zmi_public (secret.data (), id.data ());
+        if (secret == iroh_key_t{})
+            id.fill (0);
+        else
+            zmi_public (secret.data (), id.data ());
         return 0;
     }
     if (opt == ZMQ_IROH_RELAY_URL || opt == ZMQ_IROH_CONNECT_RELAY
@@ -87,13 +91,20 @@ int iroh_options_t::set (int opt, const void *v, size_t n, bool ctx)
         std::string text (s, n && !s[n - 1] ? n - 1 : n);
         bool direct = opt == ZMQ_IROH_CONNECT_ADDR;
         if (text.find ('\0') != std::string::npos
-            || zmi_valid_text (text.c_str (), direct ? 2 : 1))
+            || (direct && zmi_valid_text (text.c_str (), 2)))
             return fail ();
         if (direct)
             addr = text;
         else {
-            while (!text.empty () && text.back () == '/')
-                text.pop_back ();
+            if (!text.empty ()) {
+                const int size = zmi_url (text.c_str (), NULL, 0);
+                if (size <= 0)
+                    return fail ();
+                std::string normalized (size, '\0');
+                if (zmi_url (text.c_str (), &normalized[0], size) != size)
+                    return fail ();
+                text.swap (normalized);
+            }
             if (opt == ZMQ_IROH_RELAY_URL) {
                 url = text;
                 if (url.empty ())
