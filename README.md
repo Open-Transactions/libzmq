@@ -14,6 +14,9 @@ abstraction of asynchronous message queues, multiple messaging patterns,
 message filtering (subscriptions), seamless access to multiple transport
 protocols and more.
 
+See [the draft Iroh transport guide](doc/iroh.md) for build instructions,
+a two-process demo and peer authorization.
+
 ## Supported platforms <a name="#platforms"/>
 
 Libzmq is mainly written in C++98 with some optional C++11-fragments. For

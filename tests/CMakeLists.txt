@@ -268,6 +268,10 @@ if(WIN32)
   list(REMOVE_ITEM tests test_many_sockets)
 endif()
 
+if(ENABLE_IROH)
+  list(APPEND tests test_iroh)
+endif()
+
 foreach(test ${tests})
   # target_sources not supported before CMake 3.1
   if(ZMQ_HAVE_CURVE AND ${test} MATCHES test_security_curve)
