@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifndef ZMQ_IROH_OPTIONS_HPP
 #define ZMQ_IROH_OPTIONS_HPP
+#include "fd.hpp"
 #include <array>
 #include <memory>
 #include <mutex>
@@ -17,7 +18,7 @@ struct iroh_context_t
 struct iroh_port_t
 {
     void *handle = NULL;
-    int fd = -1;
+    fd_t fd = retired_fd;
     void stop ();
     ~iroh_port_t ();
 };

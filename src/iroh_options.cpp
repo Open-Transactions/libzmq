@@ -14,7 +14,7 @@ struct zmi_config
 int zmi_new (void **);
 void zmi_free (void *);
 int zmi_open (
-  void *, const zmi_config *, const unsigned char *, const char *, void **);
+  void *, const zmi_config *, const unsigned char *, const char *, void **, zmq_fd_t *);
 void zmi_stop (void *);
 void zmi_drop (void *);
 void zmi_public (const unsigned char *, unsigned char *);
@@ -259,12 +259,11 @@ int iroh_options_t::open (iroh_context_t &ctx, options_t &o)
                     url.c_str (), addr.c_str (),   relay.c_str ()};
     memcpy (c.secret, secret.data (), 32);
     port = std::make_shared<iroh_port_t> ();
-    int fd = zmi_open (ctx.registry, &c, inbound ? NULL : peer.data (),
-                       service.c_str (), &port->handle);
+    const int rc = zmi_open (ctx.registry, &c, inbound ? NULL : peer.data (),
+                             service.c_str (), &port->handle, &port->fd);
     clear_seed (c.secret);
-    if (fd < 0)
-        return fail (-fd);
-    port->fd = fd;
+    if (rc < 0)
+        return fail (-rc);
     o.mechanism = ZMQ_NULL;
     o.as_server = false;
     if (!o.routing_id_size && !random) {

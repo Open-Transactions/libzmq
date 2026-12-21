@@ -5,7 +5,7 @@ use iroh::{
     address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
     endpoint::{ConnectOptions, Connection, QuicTransportConfig, VarInt, presets},
 };
-use std::os::unix::net::UnixStream;
+use platform::Stream;
 use tokio::{
     io::{AsyncWriteExt, copy},
     sync::OnceCell,
@@ -13,7 +13,7 @@ use tokio::{
 };
 
 pub(super) struct Ready {
-    pub stream: UnixStream,
+    pub stream: Stream,
     pub peer: Key,
     pub control: Control,
 }
@@ -181,8 +181,8 @@ async fn admit(
     svc.queue.send(ready);
 }
 
-fn pair() -> Result<(UnixStream, UnixStream), i32> {
-    let (a, b) = UnixStream::pair().map_err(errno)?;
+fn pair() -> Result<(Stream, Stream), i32> {
+    let (a, b) = platform::pair().map_err(errno)?;
     a.set_nonblocking(true).map_err(errno)?;
     b.set_nonblocking(true).map_err(errno)?;
     Ok((a, b))
@@ -221,7 +221,7 @@ fn bridge(
 ) -> Result<Ready, i32> {
     let peer = *conn.remote_id().as_bytes();
     let (stream, s) = pair()?;
-    let mut socket = tokio::net::UnixStream::from_std(s).map_err(errno)?;
+    let mut socket = platform::AsyncStream::from_std(s).map_err(errno)?;
     let (closing, deadline) = tokio::sync::oneshot::channel();
     let control = Control {
         closing: Some(closing),

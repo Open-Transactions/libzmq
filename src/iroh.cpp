@@ -9,13 +9,13 @@
 
 extern "C" {
 int zmi_dial (void *);
-int zmi_take (void *, unsigned char *, void **);
+int zmi_take (void *, unsigned char *, void **, zmq_fd_t *);
 void zmi_release (void *);
 }
 
 namespace zmq
 {
-static void tune_bridge (int fd, const options_t &o)
+static void tune_bridge (fd_t fd, const options_t &o)
 {
     set_nosigpipe (fd);
     if (o.sndbuf > 0)
@@ -54,12 +54,13 @@ void iroh_connecter_t::in_event ()
 {
     iroh_key_t peer;
     void *control = NULL;
-    int fd = zmi_take (options.iroh.port->handle, peer.data (), &control);
-    if (fd == -EAGAIN || fd == -EINTR)
+    fd_t fd = retired_fd;
+    const int rc = zmi_take (options.iroh.port->handle, peer.data (), &control, &fd);
+    if (rc == -EAGAIN || rc == -EINTR)
         return;
     rm_handle ();
-    if (fd < 0) {
-        failed (-fd);
+    if (rc < 0) {
+        failed (-rc);
         return;
     }
     zmq_assert (peer == options.iroh.peer);
@@ -88,11 +89,12 @@ void iroh_listener_t::in_event ()
 {
     iroh_key_t peer;
     void *control = NULL;
-    int fd = zmi_take (options.iroh.port->handle, peer.data (), &control);
-    if (fd < 0) {
-        if (fd != -EAGAIN && fd != -EINTR)
+    fd_t fd = retired_fd;
+    const int rc = zmi_take (options.iroh.port->handle, peer.data (), &control, &fd);
+    if (rc < 0) {
+        if (rc != -EAGAIN && rc != -EINTR)
             _socket->event_accept_failed (
-              make_unconnected_bind_endpoint_pair (_endpoint), -fd);
+              make_unconnected_bind_endpoint_pair (_endpoint), -rc);
         return;
     }
     tune_bridge (fd, options);

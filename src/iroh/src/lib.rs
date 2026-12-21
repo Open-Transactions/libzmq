@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Private POSIX adapter. No callbacks into libzmq from runtime workers.
+//! Private socket adapter. No callbacks into libzmq from runtime workers.
 //! A context owns one runtime. Port handles are owned by the corresponding
 //! libzmq listener or outbound session and never outlive their context.
 mod dht;
 mod network;
+mod platform;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 use network::{Node, Ready};
 use parking_lot::Mutex;
+use platform::{Signal, Socket};
 use std::{
     collections::HashMap,
     ffi::{CStr, c_char, c_int},
     io,
     net::SocketAddr,
-    os::unix::{
-        io::{AsRawFd, IntoRawFd},
-        net::UnixDatagram,
-    },
     sync::{
         Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -64,16 +62,16 @@ struct Service {
     window: u64,
 }
 struct Queue {
-    signal: UnixDatagram,
+    signal: Signal,
     closed: AtomicBool,
     items: Mutex<std::collections::VecDeque<Result<Ready, i32>>>,
 }
 impl Queue {
-    // Leave one datagram readable until the last item has been removed.
+    // Leave one byte readable until the last item has been removed.
     // The same lock serializes signal transitions and queue mutations.
     fn signal(&self) -> bool {
         loop {
-            match self.signal.send(&[1]) {
+            match platform::notify(&self.signal) {
                 Ok(_) => return true,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return false,
@@ -108,16 +106,16 @@ impl Queue {
         Ok(())
     }
 
-    fn take(&self, reader: &UnixDatagram) -> Result<Ready, i32> {
+    fn take(&self, reader: &Signal) -> Result<Ready, i32> {
         let mut items = self.items.lock();
         if items.len() <= 1 {
-            reader.recv(&mut [0]).map_err(errno)?;
+            platform::consume(reader).map_err(errno)?;
         }
         items.pop_front().ok_or(libc::EAGAIN)?
     }
 }
 struct Port {
-    reader: UnixDatagram,
+    reader: Signal,
     service: Arc<Service>,
     node: Arc<Node>,
     directory: Directory,
@@ -205,9 +203,7 @@ fn open(reg: &Registry, c: &Config, remote: Option<Key>, service: &str) -> Resul
     let alpn = format!("zmtp/3/{service}").into_bytes();
     let direct = address(unsafe { string(c.addr) }?)?;
     let relay = url(unsafe { string(c.relay) }?)?;
-    let (reader, signal) = UnixDatagram::pair().map_err(errno)?;
-    reader.set_nonblocking(true).map_err(errno)?;
-    signal.set_nonblocking(true).map_err(errno)?;
+    let (reader, signal) = platform::signals().map_err(errno)?;
     let service = Arc::new(Service {
         pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING)),
         queue: Arc::new(Queue {
@@ -270,7 +266,23 @@ fn open(reg: &Registry, c: &Config, remote: Option<Key>, service: &str) -> Resul
     }))
 }
 fn errno(e: io::Error) -> i32 {
-    e.raw_os_error().unwrap_or(libc::EIO)
+    #[cfg(unix)]
+    return e.raw_os_error().unwrap_or(libc::EIO);
+    // Winsock uses WSA* codes, whereas libzmq compares CRT errno values.
+    #[cfg(windows)]
+    match e.kind() {
+        io::ErrorKind::WouldBlock => libc::EAGAIN,
+        io::ErrorKind::Interrupted => libc::EINTR,
+        io::ErrorKind::TimedOut => libc::ETIMEDOUT,
+        io::ErrorKind::AddrInUse => libc::EADDRINUSE,
+        io::ErrorKind::AddrNotAvailable => libc::EADDRNOTAVAIL,
+        io::ErrorKind::ConnectionRefused => libc::ECONNREFUSED,
+        io::ErrorKind::ConnectionAborted => libc::ECONNABORTED,
+        io::ErrorKind::ConnectionReset => libc::ECONNRESET,
+        io::ErrorKind::PermissionDenied => libc::EACCES,
+        io::ErrorKind::InvalidInput => libc::EINVAL,
+        _ => libc::EIO,
+    }
 }
 fn guard(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -310,14 +322,15 @@ unsafe extern "C" fn zmi_open(
     key: *const Key,
     s: *const c_char,
     out: &mut *mut Port,
+    fd: &mut Socket,
 ) -> i32 {
     guard(|| {
         let port = open(reg, c, unsafe { key.as_ref() }.copied(), unsafe {
             string(s)
         }?)?;
-        let fd = port.reader.as_raw_fd();
+        *fd = platform::borrow(&port.reader);
         *out = Box::into_raw(port);
-        Ok(fd)
+        Ok(0)
     })
 }
 #[unsafe(no_mangle)]
@@ -336,12 +349,18 @@ extern "C" fn zmi_dial(port: &Port) -> i32 {
     })
 }
 #[unsafe(no_mangle)]
-extern "C" fn zmi_take(port: &Port, peer: &mut Key, control: &mut *mut network::Control) -> i32 {
+extern "C" fn zmi_take(
+    port: &Port,
+    peer: &mut Key,
+    control: &mut *mut network::Control,
+    fd: &mut Socket,
+) -> i32 {
     guard(|| {
         let ready = port.service.queue.take(&port.reader)?;
         *peer = ready.peer;
         *control = Box::into_raw(Box::new(ready.control));
-        Ok(ready.stream.into_raw_fd())
+        *fd = platform::transfer(ready.stream);
+        Ok(0)
     })
 }
 #[unsafe(no_mangle)]
@@ -395,9 +414,7 @@ mod tests {
 
     #[test]
     fn one_wakeup_covers_a_full_queue_and_rearms() {
-        let (reader, signal) = UnixDatagram::pair().unwrap();
-        reader.set_nonblocking(true).unwrap();
-        signal.set_nonblocking(true).unwrap();
+        let (reader, signal) = platform::signals().unwrap();
         let queue = Queue {
             signal,
             closed: AtomicBool::new(false),
@@ -409,10 +426,21 @@ mod tests {
             }
             assert!(!queue.send(Err(libc::ENOBUFS)));
             for i in 0..MAX_PENDING {
-                assert_eq!(queue.take(&reader).err(), Some(i as i32 + 1));
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                loop {
+                    let before = queue.items.lock().len();
+                    let err = queue.take(&reader).err();
+                    if queue.items.lock().len() < before {
+                        assert_eq!(err, Some(i as i32 + 1));
+                        break;
+                    }
+                    assert_eq!(err, Some(libc::EAGAIN));
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
             }
             assert_eq!(
-                reader.recv(&mut [0]).unwrap_err().kind(),
+                platform::consume(&reader).unwrap_err().kind(),
                 io::ErrorKind::WouldBlock
             );
         }

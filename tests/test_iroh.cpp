@@ -6,9 +6,13 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
+#endif
 #include <chrono>
 
 #define CHECK(x)                                                               \
@@ -565,17 +569,28 @@ static void legacy_greetings (char *program)
                        static_cast<unsigned char> (key[i]));
     char port[8];
     std::snprintf (port, sizeof port, "%d", get (s, ZMQ_IROH_BOUND_PORT));
+#ifdef _WIN32
+    const std::string quoted = std::string ("\"") + program + "\"";
+    const intptr_t pid = _spawnl (_P_NOWAIT, program, quoted.c_str (), hex, port,
+                                  static_cast<const char *> (NULL));
+    CHECK (pid != -1);
+#else
     char *args[] = {program, hex, port, NULL};
     pid_t pid;
     CHECK (posix_spawn (&pid, program, NULL, NULL, args, environ) == 0);
+#endif
     for (int i = 0; i < 2; ++i) {
         CHECK (event (m, ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL)
                == ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED);
         event (m, ZMQ_EVENT_DISCONNECTED);
     }
     int status;
+#ifdef _WIN32
+    CHECK (_cwait (&status, pid, _WAIT_CHILD) == pid && status == 0);
+#else
     CHECK (waitpid (pid, &status, 0) == pid && WIFEXITED (status)
            && WEXITSTATUS (status) == 0);
+#endif
     CHECK (!zmq_close (m));
     CHECK (!zmq_close (s));
     CHECK (!zmq_ctx_term (c));

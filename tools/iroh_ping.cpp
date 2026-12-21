@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 // Two-process smoke test. Uses fresh identities and UDP hints or mDNS.
 // The responder accepts any peer. Use this only on a test network.
+#ifdef _WIN32
+#define _CRT_RAND_S
+#endif
 #include <zmq.h>
 #include <cstdio>
 #include <cstdlib>
@@ -31,12 +34,21 @@ int main (int argc, char **argv)
     }
     const bool server = argc != 3;
     unsigned char seed[32];
+#ifdef _WIN32
+    for (size_t i = 0; i < sizeof seed; i += sizeof (unsigned int)) {
+        unsigned int value;
+        if (rand_s (&value))
+            return 1;
+        std::memcpy (seed + i, &value, sizeof value);
+    }
+#else
     FILE *random = std::fopen ("/dev/urandom", "rb");
     if (!random || std::fread (seed, sizeof seed, 1, random) != 1) {
         std::perror ("reading /dev/urandom");
         return 1;
     }
     std::fclose (random);
+#endif
     void *ctx = zmq_ctx_new ();
     void *s = zmq_socket (ctx, server ? ZMQ_REP : ZMQ_REQ);
     set (s, ZMQ_LINGER, 1000);
