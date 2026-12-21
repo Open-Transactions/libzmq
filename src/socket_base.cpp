@@ -2,6 +2,7 @@
 
 #include "precompiled.hpp"
 #ifdef ZMQ_HAVE_IROH
+#include "compat.hpp"
 #include "iroh.hpp"
 extern "C" int zmi_bound_port (void *);
 #endif
