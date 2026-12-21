@@ -270,6 +270,12 @@ endif()
 
 if(ENABLE_IROH)
   list(APPEND tests test_iroh)
+  set(legacy_peer "${IROH_TARGET_DIR}/${iroh_profile}/examples/legacy_greetings")
+  add_custom_command(OUTPUT "${legacy_peer}"
+    COMMAND ${iroh_build} --example legacy_greetings
+    DEPENDS "${iroh_dir}/examples/legacy_greetings.rs" "${iroh_dir}/Cargo.toml" "${iroh_dir}/Cargo.lock"
+    VERBATIM)
+  add_custom_target(iroh_legacy_peer DEPENDS "${legacy_peer}")
 endif()
 
 foreach(test ${tests})
@@ -281,6 +287,10 @@ foreach(test ${tests})
   endif()
 
   target_link_libraries(${test} ${TESTUTIL_LIB})
+  if(ENABLE_IROH AND "${test}" STREQUAL "test_iroh")
+    add_dependencies(test_iroh iroh_legacy_peer)
+    add_test(NAME test_iroh_greetings COMMAND test_iroh "${legacy_peer}")
+  endif()
 
   if(WIN32)
     # This is the output for Debug dynamic builds on Visual Studio 6.0 You should provide the correct directory, don't
@@ -323,7 +333,13 @@ foreach(test ${tests})
     endif()
   endif()
 
-  set_tests_properties(${test} PROPERTIES TIMEOUT 10)
+  if(ENABLE_IROH AND "${test}" STREQUAL "test_iroh")
+    # Includes intentional slow-reader pauses and QUIC drain deadlines.
+    set_tests_properties(test_iroh PROPERTIES TIMEOUT 60)
+    set_tests_properties(test_iroh_greetings PROPERTIES TIMEOUT 20)
+  else()
+    set_tests_properties(${test} PROPERTIES TIMEOUT 10)
+  endif()
   set_tests_properties(${test} PROPERTIES SKIP_RETURN_CODE 77)
 
   if(QNX)

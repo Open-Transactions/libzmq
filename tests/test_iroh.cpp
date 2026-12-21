@@ -6,6 +6,9 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
 #include <chrono>
 
 #define CHECK(x)                                                               \
@@ -119,6 +122,9 @@ static void options_and_uris ()
     const std::string id = text (s, ZMQ_IROH_PUBLICKEY);
     CHECK (!zmq_setsockopt (s, ZMQ_IROH_SECRETKEY, buf, 41));
     CHECK (text (s, ZMQ_IROH_PUBLICKEY) == id);
+    seed (s, 0);
+    FAILS (zmq_getsockopt (s, ZMQ_IROH_PUBLICKEY, buf, &n), EINVAL);
+    FAILS (zmq_bind (s, "iroh://*"), EINVAL);
     seed (s, 3);
     CHECK (text (s, ZMQ_IROH_PUBLICKEY) == id);
     n = 40;
@@ -129,7 +135,7 @@ static void options_and_uris ()
     set (s, ZMQ_IROH_RELAY_MODE, 2);
     FAILS (zmq_bind (s, "iroh://*"), EINVAL);
     CHECK (
-      !zmq_setsockopt (s, ZMQ_IROH_RELAY_URL, "https://example.com///", 22));
+      !zmq_setsockopt (s, ZMQ_IROH_RELAY_URL, "https://EXAMPLE.COM///", 22));
     CHECK (text (s, ZMQ_IROH_RELAY_URL) == "https://example.com");
     set (s, ZMQ_IROH_RELAY_MODE, 0);
     FAILS (zmq_connect (s, "iroh://*"), EINVAL);
@@ -467,18 +473,30 @@ static void pending_shutdown ()
 
 // Closing the sender must drain both libzmq's pipe and the QUIC bridge.
 // The receiver owns a separate context and remains alive throughout.
-static void close_after_send (
-  int linger, int count, size_t bytes, int delay, bool multipart)
+static void close_after_send (int linger,
+                              int count,
+                              size_t bytes,
+                              int delay,
+                              bool multipart,
+                              bool warm = true)
 {
     void *a = context (), *b = context ();
     void *sink = sock (a, ZMQ_PULL, 71), *source = sock (b, ZMQ_PUSH, 72);
     set (sink, ZMQ_RCVTIMEO, 6000);
     set (sink, ZMQ_RCVBUF, 65536);
+    if (delay) {
+        // Exercise reverse traffic during close without imposing a 25 ms
+        // liveness deadline on the intentionally stalled reader.
+        set (sink, ZMQ_HEARTBEAT_IVL, 25);
+        set (sink, ZMQ_HEARTBEAT_TIMEOUT, 5000);
+    }
     CHECK (!zmq_bind (sink, "iroh://*/flush"));
     hint (source, sink);
     CHECK (!zmq_connect (source, text (sink, ZMQ_LAST_ENDPOINT).c_str ()));
-    send_frame (source, "warmup");
-    CHECK (recv_frame (sink) == "warmup");
+    if (warm) {
+        send_frame (source, "warmup");
+        CHECK (recv_frame (sink) == "warmup");
+    }
     // Linger is a close-time policy and may change after connect.
     set (source, ZMQ_LINGER, linger);
     std::thread receiver ([=] {
@@ -504,11 +522,72 @@ static void close_after_send (
         std::fprintf (stderr, "%s\n", #test);                                  \
         test;                                                                  \
     } while (false)
-int main ()
+static void bounded_close (int linger)
 {
+    void *a = context (), *b = context ();
+    void *sink = sock (a, ZMQ_PULL, 73), *source = sock (b, ZMQ_PUSH, 74);
+    set (sink, ZMQ_RCVHWM, 1);
+    set (sink, ZMQ_RCVBUF, 8192);
+    CHECK (!zmq_bind (sink, "iroh://*/bounded"));
+    hint (source, sink);
+    CHECK (!zmq_connect (source, text (sink, ZMQ_LAST_ENDPOINT).c_str ()));
+    send_frame (source, "warm");
+    CHECK (recv_frame (sink) == "warm");
+    set (source, ZMQ_LINGER, linger);
+    for (int i = 0; i < 32; i++)
+        send_frame (source, std::string (256 * 1024, 'b'));
+    auto start = std::chrono::steady_clock::now ();
+    CHECK (!zmq_close (source));
+    CHECK (!zmq_ctx_term (b));
+    CHECK (std::chrono::steady_clock::now () - start
+           < std::chrono::seconds (2));
+    CHECK (!zmq_close (sink));
+    CHECK (!zmq_ctx_term (a));
+}
+static void legacy_greetings (char *program)
+{
+    void *c = context (), *s = sock (c, ZMQ_PAIR, 83),
+         *m = sock (c, ZMQ_PAIR, 0);
+    CHECK (!zmq_socket_monitor (s, "inproc://legacy",
+                                ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL
+                                  | ZMQ_EVENT_DISCONNECTED));
+    CHECK (!zmq_connect (m, "inproc://legacy"));
+    CHECK (!zmq_bind (s, "iroh://*/legacy"));
+    char hex[65];
+    const std::string key = binary (s);
+    for (size_t i = 0; i < 32; ++i)
+        std::snprintf (hex + 2 * i, 3, "%02x",
+                       static_cast<unsigned char> (key[i]));
+    char port[8];
+    std::snprintf (port, sizeof port, "%d", get (s, ZMQ_IROH_BOUND_PORT));
+    char *args[] = {program, hex, port, NULL};
+    pid_t pid;
+    CHECK (posix_spawn (&pid, program, NULL, NULL, args, environ) == 0);
+    for (int i = 0; i < 2; ++i) {
+        CHECK (event (m, ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL)
+               == ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED);
+        event (m, ZMQ_EVENT_DISCONNECTED);
+    }
+    int status;
+    CHECK (waitpid (pid, &status, 0) == pid && WIFEXITED (status)
+           && WEXITSTATUS (status) == 0);
+    CHECK (!zmq_close (m));
+    CHECK (!zmq_close (s));
+    CHECK (!zmq_ctx_term (c));
+}
+int main (int argc, char **argv)
+{
+    if (argc == 2) {
+        legacy_greetings (argv[1]);
+        return 0;
+    }
     RUN (close_after_send (-1, 1, 512 * 1024, 0, false));
     RUN (close_after_send (5000, 100, 8192, 300, false));
     RUN (close_after_send (10000, 2, 1024 * 1024, 2500, true));
+    RUN (close_after_send (-1, 1, 512 * 1024, 0, false, false));
+    RUN (close_after_send (5000, 100, 8192, 300, false, false));
+    RUN (bounded_close (0));
+    RUN (bounded_close (150));
     RUN (options_and_uris ());
     RUN (roundtrip (false));
     RUN (roundtrip (true));

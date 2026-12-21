@@ -25,9 +25,15 @@ cmake -S . -B build-iroh -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$PWD/prefix-iroh"
 cmake --build build-iroh --parallel 4
 cmake --build build-iroh --target iroh_ping
-ctest --test-dir build-iroh -R '^test_iroh$' --output-on-failure
+ctest --test-dir build-iroh -R '^test_iroh' --output-on-failure
 cmake --install build-iroh
 ```
+
+For multi-config generators use CMake 3.20 or later. Pass `--config Debug`
+or `--config Release` to both build and install, and use the same configuration
+with `ctest -C`. The Debug configuration uses Cargo's dev profile. The other
+configurations use release. See `src/iroh/NOTICE` for the ISC attribution
+for the DHT adapter.
 
 On macOS, set `-DCMAKE_OSX_DEPLOYMENT_TARGET` to the deployment version of
 your application so that Cargo and CMake agree. macOS may ask whether to allow
@@ -113,14 +119,26 @@ Set **both** discovery and relay mode to zero on each side for direct-only use.
 - A context shares a node between endpoints with the same identity and
   discovery and active relay settings. A service maps to ALPN `zmtp/3/<service>`.
   Duplicate registrations fail with `EADDRINUSE`. Unbind stops new admissions
-  and leaves established sessions alive. Same-context peers use a local
-  socket pair through the same ZMTP and ZAP paths.
+  and leaves established sessions alive. Only self-dial within one context
+  and identity uses a local socket pair through ZMTP and ZAP. Distinct keys
+  use QUIC even when they share a context.
 - Network connections use a nonblocking socket pair between the libzmq engine
   and asynchronous Rust tasks. A context creates two Tokio workers on first
   use. DHT bootstrap runs separately to keep blocking DNS off I/O threads.
-  TLS setup is bounded before service selection. A zero ZMTP handshake
+  A node admits up to 128 concurrent TLS handshakes with a five-second
+  deadline. After ALPN selection, each service has its own 128 pending
+  admissions through ZMTP and ZAP. A zero ZMTP handshake
   interval still leaves a 30-second carrier setup limit. Endpoint shutdown
   can take a few seconds while QUIC close frames drain.
+- Choose `ZMQ_LINGER` before closing a sender. Zero allows immediate
+  discard, positive values limit the drain in milliseconds and the default
+  of -1 can block context termination indefinitely. QUIC acknowledgments
+  do not prove the application processed a message. Use an application
+  acknowledgment for that guarantee.
+- `ZMQ_PROBE_ROUTER` sends an empty frame to the peer as on TCP. For a
+  local connect notification, set `ZMQ_ROUTER_NOTIFY` to `ZMQ_NOTIFY_CONNECT`.
+  A v1 monitor reports the local endpoint on bind and the remote endpoint
+  on connect. Use a v2 monitor for both addresses when available.
 - `Peer-Address` reports the authenticated peer key. `User-Id` comes from ZAP
   or is empty. PLAIN and CURVE settings remain available for other transports
   on a mixed socket. Raw streams are unsupported because they bypass ZMTP
