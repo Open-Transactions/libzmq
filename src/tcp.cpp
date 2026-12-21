@@ -199,7 +199,8 @@ int zmq::tcp_write (fd_t s_, const void *data_, size_t size_)
     if (nbytes == SOCKET_ERROR
         && (last_error == WSAENETDOWN || last_error == WSAENETRESET
             || last_error == WSAEHOSTUNREACH || last_error == WSAECONNABORTED
-            || last_error == WSAETIMEDOUT || last_error == WSAECONNRESET))
+            || last_error == WSAETIMEDOUT || last_error == WSAECONNRESET
+            || last_error == WSAESHUTDOWN))
         return -1;
 
     //  Circumvent a Windows bug:
@@ -253,6 +254,10 @@ int zmq::tcp_read (fd_t s_, void *data_, size_t size_)
     //  we'll get an error (this may happen during the speculative read).
     if (rc == SOCKET_ERROR) {
         const int last_error = WSAGetLastError ();
+        //  After local SD_BOTH (e.g. an Iroh ZAP rejection), Winsock
+        //  reports WSAESHUTDOWN where a POSIX stream returns EOF.
+        if (last_error == WSAESHUTDOWN)
+            return 0;
         if (last_error == WSAEWOULDBLOCK) {
             errno = EAGAIN;
         } else {
