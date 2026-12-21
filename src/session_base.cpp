@@ -148,6 +148,13 @@ void zmq::session_base_t::attach_pipe (pipe_t *pipe_)
     _pipe->set_event_sink (this);
 }
 
+#ifdef ZMQ_HAVE_IROH
+bool zmq::session_base_t::can_batch_iroh () const
+{
+    return _pipe && _pipe->can_batch_iroh ();
+}
+#endif
+
 int zmq::session_base_t::pull_msg (msg_t *msg_)
 {
     if (!_pipe || !_pipe->read (msg_)) {

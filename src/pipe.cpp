@@ -141,6 +141,17 @@ const zmq::blob_t &zmq::pipe_t::get_routing_id () const
     return _router_socket_routing_id;
 }
 
+#ifdef ZMQ_HAVE_IROH
+bool zmq::pipe_t::can_batch_iroh () const
+{
+    //  Unlike check_read, do not consume a delimiter. Only a regular
+    //  single-reader queue keeps its front stable between probe and read.
+    return !_conflate && _in_active
+           && (_state == active || _state == waiting_for_delimiter)
+           && _in_pipe->check_read () && !_in_pipe->probe (is_delimiter);
+}
+#endif
+
 bool zmq::pipe_t::check_read ()
 {
     if (unlikely (!_in_active))

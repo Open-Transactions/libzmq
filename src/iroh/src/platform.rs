@@ -178,6 +178,8 @@ mod tests {
         for side in [&left, &right] {
             assert!(side.local_addr().unwrap().ip().is_loopback());
             assert!(side.nodelay().unwrap());
+            // Darwin inherits nonblocking mode from the listener.
+            side.set_nonblocking(false).unwrap();
             side.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         }
         left.write_all(b"tail").unwrap();

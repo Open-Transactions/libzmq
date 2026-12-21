@@ -69,6 +69,9 @@ class pipe_t ZMQ_FINAL : public object_t,
 
     //  Returns true if there is at least one message to read in the pipe.
     bool check_read ();
+#ifdef ZMQ_HAVE_IROH
+    bool can_batch_iroh () const;
+#endif
 
     //  Reads a message to the underlying pipe.
     bool read (msg_t *msg_);

@@ -499,6 +499,12 @@ static void close_after_send (int linger,
         set (sink, ZMQ_HEARTBEAT_IVL, 25);
         set (sink, ZMQ_HEARTBEAT_TIMEOUT, 5000);
     }
+    if (!warm && count > 1) {
+        // An entire cold queue fits in a batch, but only a fraction of
+        // that batch fits in the local socket before a partial write.
+        set (source, ZMQ_SNDBUF, 8192);
+        set (source, ZMQ_OUT_BATCH_SIZE, 1024 * 1024);
+    }
     CHECK (!zmq_bind (sink, "iroh://*/flush"));
     hint (source, sink);
     CHECK (!zmq_connect (source, text (sink, ZMQ_LAST_ENDPOINT).c_str ()));

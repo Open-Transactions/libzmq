@@ -37,6 +37,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void rollback ();
     void engine_error (bool handshaked_, zmq::i_engine::error_reason_t reason_);
     void engine_ready ();
+#ifdef ZMQ_HAVE_IROH
+    bool can_batch_iroh () const;
+#endif
 
     //  i_pipe_events interface implementation.
     void read_activated (zmq::pipe_t *pipe_) ZMQ_FINAL;

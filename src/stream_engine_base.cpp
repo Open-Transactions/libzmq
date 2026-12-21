@@ -367,6 +367,13 @@ void zmq::stream_engine_base_t::out_event ()
         _outsize = _encoder->encode (&_outpos, 0);
 
         while (_outsize < static_cast<size_t> (_options.out_batch_size)) {
+#ifdef ZMQ_HAVE_IROH
+            //  Reading the pipe delimiter can retire this engine before a
+            //  partial write completes. Drain the batch first, even if the
+            //  session has not yet received its termination command.
+            if (_outsize && _options.iroh.stream && !_session->can_batch_iroh ())
+                break;
+#endif
             if ((this->*_next_msg) (&_tx_msg) == -1) {
                 //  ws_engine can cause an engine error and delete it, so
                 //  bail out immediately to avoid use-after-free
