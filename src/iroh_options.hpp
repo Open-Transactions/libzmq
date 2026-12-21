@@ -30,6 +30,7 @@ struct iroh_options_t
     bool inbound = false;
     bool probe = false;
     std::shared_ptr<iroh_port_t> port;
+    std::shared_ptr<void> stream;
     ~iroh_options_t ();
     static bool handles (int option);
     int set (int option, const void *value, size_t size, bool context);

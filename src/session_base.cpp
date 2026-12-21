@@ -496,6 +496,10 @@ void zmq::session_base_t::engine_error (bool handshaked_,
 void zmq::session_base_t::process_term (int linger_)
 {
     zmq_assert (!_pending);
+#ifdef ZMQ_HAVE_IROH
+    if (_engine)
+        _engine->begin_linger (linger_);
+#endif
 
     //  If the termination of the pipe happens before the term command is
     //  delivered there's nothing much to do. We can proceed with the

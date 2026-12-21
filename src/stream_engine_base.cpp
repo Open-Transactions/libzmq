@@ -208,6 +208,15 @@ void zmq::stream_engine_base_t::unplug ()
     _session = NULL;
 }
 
+#ifdef ZMQ_HAVE_IROH
+extern "C" void zmi_linger (void *, int);
+void zmq::stream_engine_base_t::begin_linger (int linger_)
+{
+    if (_options.iroh.stream)
+        zmi_linger (_options.iroh.stream.get (), linger_);
+}
+#endif
+
 void zmq::stream_engine_base_t::terminate ()
 {
     unplug ();

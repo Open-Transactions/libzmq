@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <chrono>
 
 #define CHECK(x)                                                               \
     do {                                                                       \
@@ -416,6 +418,40 @@ static void pending_shutdown ()
     CHECK (!zmq_ctx_term (c));
 }
 
+// Closing the sender must drain both libzmq's pipe and the QUIC bridge.
+// The receiver owns a separate context and remains alive throughout.
+static void close_after_send (
+  int linger, int count, size_t bytes, int delay, bool multipart)
+{
+    void *a = context (), *b = context ();
+    void *sink = sock (a, ZMQ_PULL, 71), *source = sock (b, ZMQ_PUSH, 72);
+    set (sink, ZMQ_RCVTIMEO, 6000);
+    set (sink, ZMQ_RCVBUF, 65536);
+    CHECK (!zmq_bind (sink, "iroh://*/flush"));
+    hint (source, sink);
+    CHECK (!zmq_connect (source, text (sink, ZMQ_LAST_ENDPOINT).c_str ()));
+    send_frame (source, "warmup");
+    CHECK (recv_frame (sink) == "warmup");
+    // Linger is a close-time policy and may change after connect.
+    set (source, ZMQ_LINGER, linger);
+    std::thread receiver ([=] {
+        std::this_thread::sleep_for (std::chrono::milliseconds (delay));
+        for (int i = 0; i < count; ++i) {
+            CHECK (recv_frame (sink)
+                   == std::string (bytes, static_cast<char> (i + 1)));
+            CHECK (get (sink, ZMQ_RCVMORE) == (multipart && i + 1 < count));
+        }
+    });
+    for (int i = 0; i < count; ++i)
+        send_frame (source, std::string (bytes, static_cast<char> (i + 1)),
+                    multipart && i + 1 < count ? ZMQ_SNDMORE : 0);
+    CHECK (!zmq_close (source));
+    CHECK (!zmq_ctx_term (b));
+    receiver.join ();
+    CHECK (!zmq_close (sink));
+    CHECK (!zmq_ctx_term (a));
+}
+
 #define RUN(test)                                                              \
     do {                                                                       \
         std::fprintf (stderr, "%s\n", #test);                                  \
@@ -423,6 +459,9 @@ static void pending_shutdown ()
     } while (false)
 int main ()
 {
+    RUN (close_after_send (-1, 1, 512 * 1024, 0, false));
+    RUN (close_after_send (5000, 100, 8192, 300, false));
+    RUN (close_after_send (10000, 2, 1024 * 1024, 2500, true));
     RUN (options_and_uris ());
     RUN (roundtrip (false));
     RUN (roundtrip (true));

@@ -34,6 +34,9 @@ struct i_engine
     //  Terminate and deallocate the engine. Note that 'detached'
     //  events are not fired on termination.
     virtual void terminate () = 0;
+#ifdef ZMQ_HAVE_IROH
+    virtual void begin_linger (int) {}
+#endif
 
     //  This method is called by the session to signalise that more
     //  messages can be written to the pipe.

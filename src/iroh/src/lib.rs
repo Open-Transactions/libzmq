@@ -39,11 +39,15 @@ struct Registry {
     nodes: Mutex<HashMap<Profile, Weak<Node>>>,
     directory: Directory,
     tasks: TaskTracker,
+    bridges: TaskTracker,
     cancel: CancellationToken,
 }
 impl Drop for Registry {
     fn drop(&mut self) {
         self.cancel.cancel();
+        // Stop setup immediately. Established streams own their own deadlines.
+        self.bridges.close();
+        self.runtime.block_on(self.bridges.wait());
         self.tasks.close();
         self.runtime.block_on(async {
             let _ = tokio::time::timeout(Duration::from_secs(4), self.tasks.wait()).await;
@@ -253,6 +257,7 @@ extern "C" fn zmi_new(out: &mut *mut Registry) -> i32 {
             nodes: Mutex::default(),
             directory: Directory::default(),
             tasks: TaskTracker::new(),
+            bridges: TaskTracker::new(),
             cancel: CancellationToken::new(),
         }));
         Ok(0)
@@ -297,7 +302,7 @@ extern "C" fn zmi_dial(port: &Port) -> i32 {
     })
 }
 #[unsafe(no_mangle)]
-extern "C" fn zmi_take(port: &Port, peer: &mut Key) -> i32 {
+extern "C" fn zmi_take(port: &Port, peer: &mut Key, control: &mut *mut network::Control) -> i32 {
     guard(|| {
         port.reader.recv(&mut [0]).map_err(errno)?;
         let ready = port
@@ -308,6 +313,7 @@ extern "C" fn zmi_take(port: &Port, peer: &mut Key) -> i32 {
             .pop_front()
             .ok_or(libc::EAGAIN)??;
         *peer = ready.peer;
+        *control = Box::into_raw(Box::new(ready.control));
         Ok(ready.stream.into_raw_fd())
     })
 }

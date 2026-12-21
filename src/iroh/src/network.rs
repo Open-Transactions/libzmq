@@ -11,6 +11,7 @@ use tokio::{io::copy, sync::OnceCell, time::timeout};
 pub(super) struct Ready {
     pub stream: UnixStream,
     pub peer: Key,
+    pub control: Control,
 }
 pub(super) struct Node {
     pub profile: Profile,
@@ -20,6 +21,7 @@ pub(super) struct Node {
     services: Mutex<HashMap<Vec<u8>, Weak<Service>>>,
     cancel: CancellationToken,
     tasks: TaskTracker,
+    bridges: TaskTracker,
 }
 
 fn transport(window: u64) -> QuicTransportConfig {
@@ -42,6 +44,7 @@ impl Node {
             services: Default::default(),
             cancel: reg.cancel.child_token(),
             tasks: reg.tasks.clone(),
+            bridges: reg.bridges.clone(),
         }
     }
     pub async fn endpoint(self: &Arc<Self>) -> io::Result<&Endpoint> {
@@ -159,6 +162,26 @@ fn pair() -> Result<(UnixStream, UnixStream), i32> {
     b.set_nonblocking(true).map_err(errno)?;
     Ok((a, b))
 }
+// Shared by the C++ engine and, for inbound peers, the accepted session.
+// Only the engine's I/O thread initiates linger. A dropped sender without a
+// shutdown request means an error, rejection or a discarded queue entry.
+#[derive(Default)]
+pub(super) struct Control {
+    closing: Option<tokio::sync::oneshot::Sender<(tokio::time::Instant, i32)>>,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn zmi_linger(control: &mut Control, millis: i32) {
+    if let Some(tx) = control.closing.take() {
+        let _ = tx.send((tokio::time::Instant::now(), millis));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zmi_release(control: *mut Control) {
+    drop(unsafe { Box::from_raw(control) });
+}
+
 fn bridge(
     node: Arc<Node>,
     conn: Connection,
@@ -167,26 +190,42 @@ fn bridge(
     let peer = *conn.remote_id().as_bytes();
     let (stream, s) = pair()?;
     let mut socket = tokio::net::UnixStream::from_std(s).map_err(errno)?;
-    let tasks = node.tasks.clone();
-    // Each direction has a bounded copy buffer. When the ZeroMQ pipe is
-    // full, stop reading QUIC and let stream flow control apply backpressure.
-    tasks.spawn(async move {
+    let (closing, deadline) = tokio::sync::oneshot::channel();
+    let control = Control {
+        closing: Some(closing),
+    };
+    // Retain the node until QUIC acknowledges the FIN. Port removal and
+    // cancellation of incoming handshakes must not truncate queued writes.
+    let bridges = node.bridges.clone();
+    bridges.spawn(async move {
         let (mut input, mut output) = socket.split();
-        tokio::select! {
-            _ = node.cancel.cancelled() => {},
-            _ = copy(&mut rx, &mut output) => {},
-            result = copy(&mut input, &mut tx) => {
-                if result.is_ok() && tx.finish().is_ok() {
-                    tokio::select! {
-                        _ = node.cancel.cancelled() => {},
-                        _ = timeout(Duration::from_secs(2), tx.stopped()) => {},
-                    }
+        let transmit = async {
+            copy(&mut input, &mut tx).await.ok()?;
+            tx.finish().ok()?;
+            tx.stopped().await.ok()
+        };
+        let expired = async {
+            if let Ok((start, ms)) = deadline.await {
+                if ms < 0 {
+                    std::future::pending::<()>().await;
+                } else if ms > 0 {
+                    tokio::time::sleep_until(start + Duration::from_millis(ms as u64)).await;
                 }
             }
+        };
+        tokio::select! {
+            _ = expired => {},
+            _ = copy(&mut rx, &mut output) => {},
+            _ = transmit => {},
         }
         drop(conn);
+        drop(node);
     });
-    Ok(Ready { stream, peer })
+    Ok(Ready {
+        stream,
+        peer,
+        control,
+    })
 }
 impl Port {
     pub fn dial(&self) -> Result<(), i32> {
@@ -201,6 +240,7 @@ impl Port {
             if svc.cancel.is_cancelled()
                 || !svc.queue.send(Ok(Ready {
                     stream: other,
+                    control: Control::default(),
                     peer: self.node.profile.id,
                 }))
             {
@@ -209,7 +249,11 @@ impl Port {
             return self
                 .service
                 .queue
-                .send(Ok(Ready { stream, peer }))
+                .send(Ok(Ready {
+                    stream,
+                    peer,
+                    control: Control::default(),
+                }))
                 .then_some(())
                 .ok_or(libc::ENOBUFS);
         }

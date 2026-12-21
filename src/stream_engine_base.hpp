@@ -39,6 +39,9 @@ class stream_engine_base_t : public io_object_t, public i_engine
     void plug (zmq::io_thread_t *io_thread_,
                zmq::session_base_t *session_) ZMQ_FINAL;
     void terminate () ZMQ_FINAL;
+#ifdef ZMQ_HAVE_IROH
+    void begin_linger (int linger_) ZMQ_FINAL;
+#endif
     bool restart_input () ZMQ_FINAL;
     void restart_output () ZMQ_FINAL;
     void zap_msg_available () ZMQ_FINAL;

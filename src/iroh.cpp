@@ -9,7 +9,8 @@
 
 extern "C" {
 int zmi_dial (void *);
-int zmi_take (void *, unsigned char *);
+int zmi_take (void *, unsigned char *, void **);
+void zmi_release (void *);
 }
 
 namespace zmq
@@ -52,7 +53,8 @@ void iroh_connecter_t::failed (int error)
 void iroh_connecter_t::in_event ()
 {
     iroh_key_t peer;
-    int fd = zmi_take (options.iroh.port->handle, peer.data ());
+    void *control = NULL;
+    int fd = zmi_take (options.iroh.port->handle, peer.data (), &control);
     if (fd == -EAGAIN || fd == -EINTR)
         return;
     rm_handle ();
@@ -62,6 +64,7 @@ void iroh_connecter_t::in_event ()
     }
     zmq_assert (peer == options.iroh.peer);
     tune_bridge (fd, options);
+    options.iroh.stream.reset (control, zmi_release);
     create_engine (fd, options.iroh.local ());
 }
 iroh_listener_t::iroh_listener_t (io_thread_t *io,
@@ -84,7 +87,8 @@ int iroh_listener_t::close ()
 void iroh_listener_t::in_event ()
 {
     iroh_key_t peer;
-    int fd = zmi_take (options.iroh.port->handle, peer.data ());
+    void *control = NULL;
+    int fd = zmi_take (options.iroh.port->handle, peer.data (), &control);
     if (fd < 0) {
         if (fd != -EAGAIN && fd != -EINTR)
             _socket->event_accept_failed (
@@ -93,6 +97,7 @@ void iroh_listener_t::in_event ()
     }
     tune_bridge (fd, options);
     options_t snapshot (options);
+    snapshot.iroh.stream.reset (control, zmi_release);
     snapshot.iroh.accepted (peer);
     endpoint_uri_pair_t pair (_endpoint, snapshot.iroh.remote (),
                               endpoint_type_bind);
