@@ -194,6 +194,8 @@ fn pair() -> Result<(Stream, Stream), i32> {
 pub(super) struct Control {
     // Held until the session is ready or its owner reaps the rejection.
     admission: Option<tokio::sync::OwnedSemaphorePermit>,
+    #[cfg(windows)]
+    retiring: Option<tokio::sync::oneshot::Sender<Stream>>,
     closing: Option<tokio::sync::oneshot::Sender<(tokio::time::Instant, i32)>>,
 }
 
@@ -206,6 +208,22 @@ extern "C" fn zmi_admitted(control: &mut Control) {
 extern "C" fn zmi_linger(control: &mut Control, millis: i32) {
     if let Some(tx) = control.closing.take() {
         let _ = tx.send((tokio::time::Instant::now(), millis));
+    }
+}
+
+// A final closesocket with unread reverse traffic can reset the TCP pair.
+// Half-close only the engine's send path. The bridge owns the socket until
+// the outgoing tail drains or the original linger deadline expires.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zmi_retire(control: &mut Control, fd: platform::Socket) {
+    use std::os::windows::io::FromRawSocket;
+    // SAFETY: the unplugged engine transfers its only handle exactly once.
+    let stream = unsafe { Stream::from_raw_socket(fd) };
+    if let Some(retiring) = control.retiring.take()
+        && stream.shutdown(std::net::Shutdown::Write).is_ok()
+    {
+        let _ = retiring.send(stream);
     }
 }
 
@@ -223,7 +241,11 @@ fn bridge(
     let (stream, s) = pair()?;
     let mut socket = platform::AsyncStream::from_std(s).map_err(errno)?;
     let (closing, deadline) = tokio::sync::oneshot::channel();
+    #[cfg(windows)]
+    let (retiring, mut retired) = tokio::sync::oneshot::channel();
     let control = Control {
+        #[cfg(windows)]
+        retiring: Some(retiring),
         closing: Some(closing),
         admission: None,
     };
@@ -252,13 +274,32 @@ fn bridge(
         let receive = async {
             let _ = copy(&mut rx, &mut output).await;
             let _ = output.shutdown().await;
-            std::future::pending::<()>().await;
+        };
+        let forward = async {
+            tokio::pin!(receive, transmit);
+            tokio::select! {
+                _ = &mut receive => { transmit.await; }
+                result = &mut transmit => {
+                    // A reverse heartbeat can fail after a peer closes QUIC
+                    // while the local reader still has buffered data to drain.
+                    if result.is_none() && conn.close_reason().is_some() {
+                        #[cfg(windows)]
+                        tokio::select! {
+                            _ = receive => {},
+                            _ = &mut retired => {},
+                        }
+                        #[cfg(unix)]
+                        receive.await;
+                    }
+                }
+            }
         };
         tokio::select! {
             _ = expired => {},
-            _ = receive => {},
-            _ = transmit => {},
+            _ = forward => {},
         }
+        #[cfg(windows)]
+        drop(retired);
         drop(conn);
         drop(node);
     });
@@ -296,7 +337,7 @@ impl Port {
                             .try_acquire_owned()
                             .map_err(|_| libc::ENOBUFS)?,
                     ),
-                    closing: None,
+                    ..Control::default()
                 },
             };
             return self.service.queue.send_pair(local, &svc.queue, remote);
@@ -380,4 +421,31 @@ extern "C" fn zmi_bound_port(port: &Port) -> i32 {
             .map(|a| i32::from(a.port()))
             .ok_or(libc::EADDRNOTAVAIL)
     })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn retiring_an_engine_preserves_its_unread_reverse_traffic_until_drain() {
+    use std::io::{Read, Write};
+    let (mut engine, mut adapter) = platform::pair().unwrap();
+    adapter
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let (retiring, mut retired) = tokio::sync::oneshot::channel();
+    let mut control = Control {
+        retiring: Some(retiring),
+        ..Default::default()
+    };
+    adapter.write_all(b"heartbeat").unwrap();
+    engine.write_all(b"final frame").unwrap();
+    // SAFETY: the engine no longer owns this socket after transfer.
+    unsafe { zmi_retire(&mut control, platform::transfer(engine)) };
+    let mut tail = Vec::new();
+    adapter.read_to_end(&mut tail).unwrap();
+    assert_eq!(tail, b"final frame");
+    let mut held = retired.try_recv().unwrap();
+    held.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut reverse = [0; 9];
+    held.read_exact(&mut reverse).unwrap();
+    assert_eq!(&reverse, b"heartbeat");
 }

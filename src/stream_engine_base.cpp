@@ -116,14 +116,25 @@ zmq::stream_engine_base_t::stream_engine_base_t (
     unblock_socket (_s);
 }
 
+#if defined ZMQ_HAVE_WINDOWS && defined ZMQ_HAVE_IROH
+extern "C" void zmi_retire (void *, zmq_fd_t);
+#endif
+
 zmq::stream_engine_base_t::~stream_engine_base_t ()
 {
     zmq_assert (!_plugged);
 
     if (_s != retired_fd) {
 #ifdef ZMQ_HAVE_WINDOWS
-        const int rc = closesocket (_s);
-        wsa_assert (rc != SOCKET_ERROR);
+#ifdef ZMQ_HAVE_IROH
+        if (_options.iroh.stream)
+            zmi_retire (_options.iroh.stream.get (), _s);
+        else
+#endif
+        {
+            const int rc = closesocket (_s);
+            wsa_assert (rc != SOCKET_ERROR);
+        }
 #else
         int rc = close (_s);
 #if defined(__FreeBSD_kernel__) || defined(__FreeBSD__)
