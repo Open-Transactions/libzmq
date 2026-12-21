@@ -2047,10 +2047,8 @@ void zmq::socket_base_t::monitor_event (
                   endpoint_uri_pair_.identifier ();
 
                 //  Send address in second frame
-                zmq_msg_init_size (&msg, endpoint_uri.size ());
-                memcpy (zmq_msg_data (&msg), endpoint_uri.c_str (),
-                        endpoint_uri.size ());
-                zmq_msg_send (&msg, _monitor_socket, 0);
+                zmq_send (_monitor_socket, endpoint_uri.c_str (),
+                          endpoint_uri.size (), 0);
             } break;
             case 2: {
                 //  Send event in first frame (64bit unsigned)
@@ -2073,16 +2071,12 @@ void zmq::socket_base_t::monitor_event (
                 }
 
                 //  Send local endpoint URI in second-to-last frame (string)
-                zmq_msg_init_size (&msg, endpoint_uri_pair_.local.size ());
-                memcpy (zmq_msg_data (&msg), endpoint_uri_pair_.local.c_str (),
-                        endpoint_uri_pair_.local.size ());
-                zmq_msg_send (&msg, _monitor_socket, ZMQ_SNDMORE);
+                zmq_send (_monitor_socket, endpoint_uri_pair_.local.c_str (),
+                          endpoint_uri_pair_.local.size (), ZMQ_SNDMORE);
 
                 //  Send remote endpoint URI in last frame (string)
-                zmq_msg_init_size (&msg, endpoint_uri_pair_.remote.size ());
-                memcpy (zmq_msg_data (&msg), endpoint_uri_pair_.remote.c_str (),
-                        endpoint_uri_pair_.remote.size ());
-                zmq_msg_send (&msg, _monitor_socket, 0);
+                zmq_send (_monitor_socket, endpoint_uri_pair_.remote.c_str (),
+                          endpoint_uri_pair_.remote.size (), 0);
             } break;
         }
     }
