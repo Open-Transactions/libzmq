@@ -115,6 +115,10 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  True if termination have been suspended to push the pending
     //  messages to the network.
     bool _pending;
+#ifdef ZMQ_HAVE_IROH
+    // Start of the existing session linger timer, even before a dial completes.
+    int64_t _iroh_linger_deadline = -1;
+#endif
 
     //  The protocol I/O engine connected to the session.
     zmq::i_engine *_engine;

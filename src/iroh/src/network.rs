@@ -6,7 +6,11 @@ use iroh::{
     endpoint::{ConnectOptions, Connection, QuicTransportConfig, VarInt, presets},
 };
 use std::os::unix::net::UnixStream;
-use tokio::{io::copy, sync::OnceCell, time::timeout};
+use tokio::{
+    io::{AsyncWriteExt, copy},
+    sync::OnceCell,
+    time::timeout,
+};
 
 pub(super) struct Ready {
     pub stream: UnixStream,
@@ -119,6 +123,7 @@ async fn accept(ep: Endpoint, node: Weak<Node>, cancel: CancellationToken) {
             Some(_) = pending.join_next(), if !pending.is_empty() => {},
             incoming = ep.accept() => {
                 let Some(incoming) = incoming else { break };
+                while pending.try_join_next().is_some() {}
                 if pending.len() >= MAX_PENDING {
                     incoming.refuse();
                     continue;
@@ -241,9 +246,17 @@ fn bridge(
                 }
             }
         };
+        // A heartbeat can race the local engine closing its descriptor.
+        // Signal EOF to a live engine, but never let a reverse-direction
+        // write error discard the outgoing stream's buffered tail.
+        let receive = async {
+            let _ = copy(&mut rx, &mut output).await;
+            let _ = output.shutdown().await;
+            std::future::pending::<()>().await;
+        };
         tokio::select! {
             _ = expired => {},
-            _ = copy(&mut rx, &mut output) => {},
+            _ = receive => {},
             _ = transmit => {},
         }
         drop(conn);

@@ -3,6 +3,7 @@
 #include "precompiled.hpp"
 #ifdef ZMQ_HAVE_IROH
 #include "iroh.hpp"
+#include "clock.hpp"
 extern "C" void zmi_admitted (void *);
 #endif
 #include <new>
@@ -404,6 +405,17 @@ void zmq::session_base_t::process_attach (i_engine *engine_)
     zmq_assert (engine_ != NULL);
     zmq_assert (!_engine);
     _engine = engine_;
+#ifdef ZMQ_HAVE_IROH
+    // A producer may close immediately after enqueueing its first message.
+    // Give a late attachment only the time left on the session deadline.
+    if (_pending && options.iroh.port) {
+        const int64_t now = static_cast<int64_t> (clock_t::now_us () / 1000);
+        const int left = _iroh_linger_deadline < 0 ? -1
+                         : _iroh_linger_deadline <= now ? 0
+                         : static_cast<int> (_iroh_linger_deadline - now);
+        _engine->begin_linger (left);
+    }
+#endif
 
     if (!engine_->has_handshake_stage ())
         engine_ready ();
@@ -509,8 +521,13 @@ void zmq::session_base_t::process_term (int linger_)
 {
     zmq_assert (!_pending);
 #ifdef ZMQ_HAVE_IROH
-    if (_engine)
-        _engine->begin_linger (linger_);
+    if (options.iroh.port) {
+        if (linger_ >= 0)
+            _iroh_linger_deadline =
+              static_cast<int64_t> (clock_t::now_us () / 1000) + linger_;
+        if (_engine)
+            _engine->begin_linger (linger_);
+    }
 #endif
 
     //  If the termination of the pipe happens before the term command is
