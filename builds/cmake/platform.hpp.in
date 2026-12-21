@@ -1,6 +1,7 @@
 #ifndef __ZMQ_PLATFORM_HPP_INCLUDED__
 #define __ZMQ_PLATFORM_HPP_INCLUDED__
 
+#cmakedefine ZMQ_HAVE_IROH
 #cmakedefine ZMQ_USE_CV_IMPL_STL11
 #cmakedefine ZMQ_USE_CV_IMPL_WIN32API
 #cmakedefine ZMQ_USE_CV_IMPL_PTHREADS

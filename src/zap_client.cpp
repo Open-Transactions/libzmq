@@ -5,6 +5,9 @@
 #include "zap_client.hpp"
 #include "msg.hpp"
 #include "session_base.hpp"
+#ifdef ZMQ_HAVE_IROH
+#include <atomic>
+#endif
 
 namespace zmq
 {
@@ -58,6 +61,16 @@ void zap_client_t::send_zap_request (const char *mechanism_,
     errno_assert (rc == 0);
 
     //  Request ID frame
+#ifdef ZMQ_HAVE_IROH
+    if (options.iroh.inbound) {
+        static std::atomic<unsigned long long> sequence (0);
+        _iroh_request_id = std::to_string (++sequence);
+    }
+    const char *const id =
+      options.iroh.inbound ? _iroh_request_id.c_str () : zmq::id;
+    const size_t id_len =
+      options.iroh.inbound ? _iroh_request_id.size () : zmq::id_len;
+#endif
     rc = msg.init_size (id_len);
     errno_assert (rc == 0);
     memcpy (msg.data (), id, id_len);
@@ -159,6 +172,12 @@ int zap_client_t::receive_and_process_zap_reply ()
     }
 
     //  Request id frame
+#ifdef ZMQ_HAVE_IROH
+    const char *const id =
+      options.iroh.inbound ? _iroh_request_id.c_str () : zmq::id;
+    const size_t id_len =
+      options.iroh.inbound ? _iroh_request_id.size () : zmq::id_len;
+#endif
     if (msg[2].size () != id_len || memcmp (msg[2].data (), id, id_len)) {
         session->get_socket ()->event_handshake_failed_protocol (
           session->get_endpoint (), ZMQ_PROTOCOL_ERROR_ZAP_BAD_REQUEST_ID);
@@ -173,6 +192,11 @@ int zap_client_t::receive_and_process_zap_reply ()
         || status_code_data[2] != '0') {
         session->get_socket ()->event_handshake_failed_protocol (
           session->get_endpoint (), ZMQ_PROTOCOL_ERROR_ZAP_INVALID_STATUS_CODE);
+#ifdef ZMQ_HAVE_IROH
+        if (options.iroh.inbound)
+            session->get_socket ()->event_handshake_failed_auth (
+              session->get_endpoint (), 500);
+#endif
         errno = EPROTO;
         return close_and_return (msg, -1);
     }

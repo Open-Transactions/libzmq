@@ -50,5 +50,9 @@ void zmq::mechanism_base_t::handle_error_reason (const char *error_reason_,
 
 bool zmq::mechanism_base_t::zap_required () const
 {
+#ifdef ZMQ_HAVE_IROH
+    if (!options.iroh.peer_z85.empty ())
+        return options.iroh.inbound;
+#endif
     return !options.zap_domain.empty ();
 }

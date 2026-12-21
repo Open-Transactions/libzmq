@@ -1253,6 +1253,47 @@ endif()
 # -----------------------------------------------------------------------------
 # source generators
 
+option(BUILD_STATIC "Whether or not to build the static archive" ON)
+option(ENABLE_IROH "Build the draft Iroh transport (requires Rust)" OFF)
+if(ENABLE_IROH)
+  if(NOT UNIX OR NOT ENABLE_DRAFTS)
+    message(FATAL_ERROR "ENABLE_IROH requires POSIX and ENABLE_DRAFTS=ON")
+  endif()
+  find_program(IROH_CARGO cargo REQUIRED)
+  set(ZMQ_HAVE_IROH 1)
+  set(iroh_env "")
+  set(iroh_native_libs ${CMAKE_DL_LIBS})
+  set(iroh_pc "-lzmq_iroh -lpthread -lm")
+  if(APPLE)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+      list(APPEND iroh_env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    list(APPEND iroh_native_libs "-framework Security" "-framework CoreFoundation" "-framework SystemConfiguration")
+    string(APPEND iroh_pc " -framework Security -framework CoreFoundation -framework SystemConfiguration")
+  elseif(CMAKE_DL_LIBS)
+    string(APPEND iroh_pc " -l${CMAKE_DL_LIBS}")
+  endif()
+  if(BUILD_STATIC)
+    string(APPEND pkg_config_libs_private " ${iroh_pc}")
+  endif()
+  list(APPEND cxx-sources iroh.cpp iroh_options.cpp)
+  set(IROH_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/iroh" CACHE PATH "Cargo build directory")
+  set(iroh_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/iroh")
+  set(iroh_profile release)
+  set(iroh_flags --release)
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(iroh_profile debug)
+    set(iroh_flags "")
+  endif()
+  set(iroh_archive "${IROH_TARGET_DIR}/${iroh_profile}/libzmq_iroh.a")
+  add_custom_command(OUTPUT "${iroh_archive}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${iroh_env} "${IROH_CARGO}" build --locked ${iroh_flags} --manifest-path "${iroh_dir}/Cargo.toml"
+            --target-dir "${IROH_TARGET_DIR}"
+    DEPENDS src/iroh/Cargo.toml src/iroh/Cargo.lock src/iroh/src/lib.rs src/iroh/src/network.rs src/iroh/src/dht.rs
+    VERBATIM)
+  add_custom_target(iroh_adapter DEPENDS "${iroh_archive}")
+endif()
+
 foreach(source ${cxx-sources})
   list(APPEND sources ${CMAKE_CURRENT_SOURCE_DIR}/src/${source})
 endforeach()
@@ -1333,7 +1374,6 @@ endif()
 # -----------------------------------------------------------------------------
 # output
 option(BUILD_SHARED "Whether or not to build the shared object" ON)
-option(BUILD_STATIC "Whether or not to build the static archive" ON)
 
 if(MSVC)
   # Suppress linker warnings caused by #ifdef omission of file content.
@@ -1496,6 +1536,16 @@ foreach(target ${build_targets})
 endforeach()
 
 if(BUILD_SHARED)
+  if(ENABLE_IROH)
+    add_dependencies(libzmq iroh_adapter)
+    # Keep the private adapter out of the exported shared target.
+    set_property(TARGET libzmq APPEND PROPERTY LINK_LIBRARIES "${iroh_archive}" ${iroh_native_libs})
+    if(APPLE)
+      set_property(TARGET libzmq APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-exported_symbol,_zmq_*")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      set_property(TARGET libzmq APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--exclude-libs,libzmq_iroh.a")
+    endif()
+  endif()
   target_link_libraries(libzmq ${CMAKE_THREAD_LIBS_INIT})
 
   if(QNX)
@@ -1555,6 +1605,12 @@ if(BUILD_SHARED)
 endif()
 
 if(BUILD_STATIC)
+  if(ENABLE_IROH)
+    add_dependencies(libzmq-static iroh_adapter)
+    target_link_libraries(libzmq-static "$<BUILD_INTERFACE:${iroh_archive}>"
+      "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/libzmq_iroh.a>" ${iroh_native_libs})
+    install(FILES "${iroh_archive}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  endif()
   target_link_libraries(libzmq-static ${CMAKE_THREAD_LIBS_INIT})
   if(GNUTLS_FOUND)
     target_link_libraries(libzmq-static ${GNUTLS_LIBRARIES})
@@ -1609,6 +1665,15 @@ if(BUILD_STATIC)
 
   if(OPENPGM_FOUND)
       target_link_libraries(libzmq-static ${OPENPGM_LIBRARIES})
+  endif()
+endif()
+
+if(ENABLE_IROH)
+  add_executable(iroh_ping EXCLUDE_FROM_ALL tools/iroh_ping.cpp)
+  if(BUILD_SHARED)
+    target_link_libraries(iroh_ping libzmq)
+  else()
+    target_link_libraries(iroh_ping libzmq-static)
   endif()
 endif()
 

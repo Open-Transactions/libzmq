@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "precompiled.hpp"
+#ifdef ZMQ_HAVE_IROH
+#include "iroh.hpp"
+extern "C" int zmi_bound_port (void *);
+#endif
 #include <new>
 #include <string>
 #include <algorithm>
@@ -246,6 +250,9 @@ zmq::socket_base_t::socket_base_t (ctx_t *parent_,
     _disconnected (false)
 {
     options.socket_id = sid_;
+#ifdef ZMQ_HAVE_IROH
+    options.iroh = parent_->iroh_defaults ();
+#endif
     options.ipv6 = (parent_->get (ZMQ_IPV6) != 0);
     options.linger.store (parent_->get (ZMQ_BLOCKY) ? -1 : 0);
     options.zero_copy = parent_->get (ZMQ_ZERO_COPY_RECV) != 0;
@@ -320,6 +327,10 @@ int zmq::socket_base_t::parse_uri (const char *uri_,
         return -1;
     }
     protocol_ = uri.substr (0, pos);
+#ifdef ZMQ_HAVE_IROH
+    if (protocol_.size () == 4 && strcasecmp (protocol_.c_str (), "iroh") == 0)
+        protocol_ = "iroh";
+#endif
     path_ = uri.substr (pos + 3);
 
     if (protocol_.empty () || path_.empty ()) {
@@ -333,6 +344,9 @@ int zmq::socket_base_t::check_protocol (const std::string &protocol_) const
 {
     //  First check out whether the protocol is something we are aware of.
     if (protocol_ != protocol_name::inproc
+#ifdef ZMQ_HAVE_IROH
+        && protocol_ != "iroh"
+#endif
 #if defined ZMQ_HAVE_IPC
         && protocol_ != protocol_name::ipc
 #endif
@@ -485,6 +499,22 @@ int zmq::socket_base_t::getsockopt (int option_,
                                      | (has_in () ? ZMQ_POLLIN : 0));
     }
 
+#ifdef ZMQ_HAVE_IROH
+    if (option_ == ZMQ_IROH_BOUND_PORT) {
+        const auto it = _iroh_listeners.find (_last_endpoint);
+        if (it != _iroh_listeners.end ()) {
+            if (auto port = it->second.lock ()) {
+                const int n = zmi_bound_port (port->handle);
+                if (n >= 0)
+                    return do_getsockopt<int> (optval_, optvallen_, n);
+                errno = -n;
+                return -1;
+            }
+        }
+        errno = ENOENT;
+        return -1;
+    }
+#endif
     if (option_ == ZMQ_LAST_ENDPOINT) {
         return do_getsockopt (optval_, optvallen_, _last_endpoint);
     }
@@ -650,6 +680,31 @@ int zmq::socket_base_t::bind (const char *endpoint_uri_)
         return -1;
     }
 
+#ifdef ZMQ_HAVE_IROH
+    if (protocol == "iroh") {
+        options_t snapshot (options);
+        std::string uri;
+        if (snapshot.iroh.parse (address, true, false, uri)
+            || snapshot.iroh.open (get_ctx ()->iroh, snapshot)) {
+            const int error = errno;
+            event_bind_failed (make_unconnected_bind_endpoint_pair (
+                                 uri.empty () ? endpoint_uri_ : uri), error);
+            errno = error;
+            return -1;
+        }
+        iroh_listener_t *listener =
+          new (std::nothrow) iroh_listener_t (io_thread, this, snapshot);
+        alloc_assert (listener);
+        _last_endpoint = uri;
+        _iroh_listeners[uri] = snapshot.iroh.port;
+        // Keep bind and connect distinct even on a self-dialling socket.
+        add_endpoint (make_unconnected_bind_endpoint_pair ("bind:" + uri),
+                      listener, NULL);
+        options.connected = true;
+        return 0;
+    }
+
+#endif
     if (protocol == protocol_name::tcp) {
         tcp_listener_t *listener =
           new (std::nothrow) tcp_listener_t (io_thread, this, options);
@@ -918,6 +973,17 @@ int zmq::socket_base_t::connect_internal (const char *endpoint_uri_)
         options.connected = true;
         return 0;
     }
+#ifdef ZMQ_HAVE_IROH
+    std::unique_ptr<options_t> snapshot;
+    std::string uri;
+    if (protocol == "iroh") {
+        snapshot.reset (new options_t (options));
+        if (snapshot->iroh.parse (address, false, false, uri))
+            return -1;
+        endpoint_uri_ = uri.c_str ();
+        address = uri.substr (7);
+    }
+#endif
     const bool is_single_connect =
       (options.type == ZMQ_DEALER || options.type == ZMQ_SUB
        || options.type == ZMQ_PUB || options.type == ZMQ_REQ);
@@ -941,6 +1007,16 @@ int zmq::socket_base_t::connect_internal (const char *endpoint_uri_)
       new (std::nothrow) address_t (protocol, address, this->get_ctx ());
     alloc_assert (paddr);
 
+    const options_t *session_options = &options;
+#ifdef ZMQ_HAVE_IROH
+    if (snapshot) {
+        if (snapshot->iroh.open (get_ctx ()->iroh, *snapshot)) {
+            LIBZMQ_DELETE (paddr);
+            return -1;
+        }
+        session_options = snapshot.get ();
+    }
+#endif
     //  Resolve address (if needed by the protocol)
     if (protocol == protocol_name::tcp) {
         //  Do some basic sanity checks on tcp:// address syntax
@@ -1102,7 +1178,7 @@ int zmq::socket_base_t::connect_internal (const char *endpoint_uri_)
 
     //  Create session.
     session_base_t *session =
-      session_base_t::create (io_thread, true, this, options, paddr);
+      session_base_t::create (io_thread, true, this, *session_options, paddr);
     errno_assert (session);
 
     //  PGM does not support subscription forwarding; ask for all data to be
@@ -1137,6 +1213,11 @@ int zmq::socket_base_t::connect_internal (const char *endpoint_uri_)
         errno_assert (rc == 0);
 
         //  Attach local end of the pipe to the socket object.
+#ifdef ZMQ_HAVE_IROH
+        if (snapshot)
+            new_pipes[0]->set_endpoint_pair (
+              make_unconnected_connect_endpoint_pair (endpoint_uri_));
+#endif
         attach_pipe (new_pipes[0], subscribe_to_all, true);
         newpipe = new_pipes[0];
 
@@ -1192,7 +1273,7 @@ void zmq::socket_base_t::add_endpoint (
         pipe_->set_endpoint_pair (endpoint_pair_);
 }
 
-int zmq::socket_base_t::term_endpoint (const char *endpoint_uri_)
+int zmq::socket_base_t::term_endpoint (const char *endpoint_uri_, bool unbind_)
 {
     scoped_optional_lock_t sync_lock (_thread_safe ? &_sync : NULL);
 
@@ -1223,7 +1304,25 @@ int zmq::socket_base_t::term_endpoint (const char *endpoint_uri_)
         return -1;
     }
 
-    const std::string endpoint_uri_str = std::string (endpoint_uri_);
+    std::string endpoint_uri_str (endpoint_uri_);
+#ifdef ZMQ_HAVE_IROH
+    if (uri_protocol == "iroh") {
+        iroh_options_t snapshot (options.iroh);
+        if (snapshot.parse (uri_path, unbind_, true, endpoint_uri_str))
+            return -1;
+        if (unbind_) {
+            const auto it = _iroh_listeners.find (endpoint_uri_str);
+            if (it != _iroh_listeners.end ()) {
+                if (auto port = it->second.lock ())
+                    port->stop ();
+                _iroh_listeners.erase (it);
+            }
+            endpoint_uri_str = "bind:" + endpoint_uri_str;
+        }
+    }
+#else
+    LIBZMQ_UNUSED (unbind_);
+#endif
 
     // Disconnect an inproc socket
     if (uri_protocol == protocol_name::inproc) {

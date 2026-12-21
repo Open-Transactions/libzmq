@@ -101,6 +101,15 @@ bool zmq::zmtp_engine_t::handshake ()
     if (rc == -1)
         return false;
     const bool unversioned = rc != 0;
+#ifdef ZMQ_HAVE_IROH
+    // Earlier greetings bypass mechanism negotiation and thus Iroh ZAP.
+    if (!_options.iroh.peer_z85.empty ()
+        && (unversioned || _greeting_recv[revision_pos] != 3
+            || _greeting_recv[minor_pos] != 1)) {
+        error (protocol_error);
+        return false;
+    }
+#endif
 
     if (!(this
             ->*select_handshake_fun (unversioned, _greeting_recv[revision_pos],

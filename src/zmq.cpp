@@ -347,7 +347,7 @@ int zmq_unbind (void *s_, const char *addr_)
     zmq::socket_base_t *s = as_socket_base_t (s_);
     if (!s)
         return -1;
-    return s->term_endpoint (addr_);
+    return s->term_endpoint (addr_, true);
 }
 
 int zmq_disconnect (void *s_, const char *addr_)
@@ -1770,6 +1770,10 @@ int zmq_device (int /* type */, void *frontend_, void *backend_)
 
 int zmq_has (const char *capability_)
 {
+#ifdef ZMQ_HAVE_IROH
+    if (strcmp (capability_, "iroh") == 0)
+        return true;
+#endif
 #if defined(ZMQ_HAVE_IPC)
     if (strcmp (capability_, zmq::protocol_name::ipc) == 0)
         return true;

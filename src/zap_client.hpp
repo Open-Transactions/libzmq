@@ -30,6 +30,9 @@ class zap_client_t : public virtual mechanism_base_t
 
   protected:
     const std::string peer_address;
+#ifdef ZMQ_HAVE_IROH
+    std::string _iroh_request_id;
+#endif
 
     //  Status code as received from ZAP handler
     std::string status_code;

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "precompiled.hpp"
+#ifdef ZMQ_HAVE_IROH
+#include "iroh.hpp"
+#endif
 #include <new>
 #include "macros.hpp"
 #include "session_base.hpp"
@@ -257,7 +260,15 @@ void zmq::session_base_t::pipe_terminated (pipe_t *pipe_)
         // Remove the pipe from the detached pipes set
         _terminating_pipes.erase (pipe_);
 
-    if (!is_terminating () && options.raw_socket) {
+    // A ROUTER can retire its Iroh pipe on duplicate identity or handover.
+    // Release that peer's authenticated stream even while the listener stays up.
+    if (!is_terminating ()
+        && (options.raw_socket
+#ifdef ZMQ_HAVE_IROH
+            || (options.type == ZMQ_ROUTER && options.iroh.port && !_pending
+                && !_pipe && _engine)
+#endif
+              )) {
         if (_engine) {
             _engine->terminate ();
             _engine = NULL;
@@ -613,6 +624,12 @@ void zmq::session_base_t::start_connecting (bool wait_)
               tcp_connecter_t (io_thread, this, options, _addr, wait_);
         }
     }
+#ifdef ZMQ_HAVE_IROH
+    else if (_addr->protocol == "iroh") {
+        connecter = new (std::nothrow)
+          iroh_connecter_t (io_thread, this, options, _addr, wait_);
+    }
+#endif
 #if defined ZMQ_HAVE_IPC
     else if (_addr->protocol == protocol_name::ipc) {
         connecter = new (std::nothrow)

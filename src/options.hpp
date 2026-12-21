@@ -11,6 +11,9 @@
 #include "stddef.h"
 #include "stdint.hpp"
 #include "tcp_address.hpp"
+#ifdef ZMQ_HAVE_IROH
+#include "iroh_options.hpp"
+#endif
 
 #if defined ZMQ_HAVE_SO_PEERCRED || defined ZMQ_HAVE_LOCAL_PEERCRED
 #include <set>
@@ -34,6 +37,9 @@ namespace zmq
 struct options_t
 {
     options_t ();
+#ifdef ZMQ_HAVE_IROH
+    iroh_options_t iroh;
+#endif
 
     int set_curve_key (uint8_t *destination_,
                        const void *optval_,

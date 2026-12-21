@@ -95,7 +95,11 @@ zmq::stream_engine_base_t::stream_engine_base_t (
     _has_ttl_timer (false),
     _has_timeout_timer (false),
     _has_heartbeat_timer (false),
-    _peer_address (get_peer_address (fd_)),
+    _peer_address (
+#ifdef ZMQ_HAVE_IROH
+      !options_.iroh.peer_z85.empty () ? options_.iroh.peer_z85 :
+#endif
+      get_peer_address (fd_)),
     _s (fd_),
     _handle (static_cast<handle_t> (NULL)),
     _plugged (false),
@@ -372,6 +376,12 @@ void zmq::stream_engine_base_t::out_event ()
 
     _outpos += nbytes;
     _outsize -= nbytes;
+#ifdef ZMQ_HAVE_IROH
+    // Flush the ZMTP ERROR frame before retiring a rejected Iroh peer.
+    if (_outsize == 0 && _options.iroh.inbound && _mechanism
+        && _mechanism->status () == mechanism_t::error)
+        shutdown (_s, SHUT_RDWR);
+#endif
 
     //  If we are still handshaking and there are no data
     //  to send, stop polling for output.
@@ -463,6 +473,12 @@ int zmq::stream_engine_base_t::next_handshake_command (msg_t *msg_)
         return -1;
     }
     const int rc = _mechanism->next_handshake_command (msg_);
+#ifdef ZMQ_HAVE_IROH
+    // The encoder treats -1 as backpressure. On a terminal denial make the
+    // local bridge readable at EOF, even when handshake timers are disabled.
+    if (rc == -1 && errno == EACCES && _options.iroh.inbound)
+        shutdown (_s, SHUT_RDWR);
+#endif
 
     if (rc == 0)
         msg_->set_flags (msg_t::command);
@@ -563,6 +579,10 @@ void zmq::stream_engine_base_t::mechanism_ready ()
     const properties_t &zap_properties = _mechanism->get_zap_properties ();
     properties.insert (zap_properties.begin (), zap_properties.end ());
 
+#ifdef ZMQ_HAVE_IROH
+    if (!_options.iroh.peer_z85.empty ())
+        properties.emplace (ZMQ_MSG_PROPERTY_USER_ID, "");
+#endif
     //  Add ZMTP properties.
     const properties_t &zmtp_properties = _mechanism->get_zmtp_properties ();
     properties.insert (zmtp_properties.begin (), zmtp_properties.end ());

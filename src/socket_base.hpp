@@ -58,7 +58,10 @@ class socket_base_t : public own_t,
     int getsockopt (int option_, void *optval_, size_t *optvallen_);
     int bind (const char *endpoint_uri_);
     int connect (const char *endpoint_uri_);
-    int term_endpoint (const char *endpoint_uri_);
+    int term_endpoint (const char *endpoint_uri_, bool unbind_ = false);
+#ifdef ZMQ_HAVE_IROH
+    void launch_iroh_session (own_t *session_) { launch_child (session_); }
+#endif
     int send (zmq::msg_t *msg_, int flags_);
     int recv (zmq::msg_t *msg_, int flags_);
     void add_signaler (signaler_t *s_);
@@ -320,6 +323,9 @@ class socket_base_t : public own_t,
 
     // Last socket endpoint resolved URI
     std::string _last_endpoint;
+#ifdef ZMQ_HAVE_IROH
+    std::map<std::string, std::weak_ptr<iroh_port_t> > _iroh_listeners;
+#endif
 
     // Indicate if the socket is thread safe
     const bool _thread_safe;

@@ -52,6 +52,14 @@ int zmq::null_mechanism_t::next_handshake_command (msg_t *msg_)
         //  option disabled by default.
         int rc = session->zap_connect ();
         if (rc == -1 && options.zap_enforce_domain) {
+#ifdef ZMQ_HAVE_IROH
+            if (options.iroh.inbound) {
+                session->get_socket ()->event_handshake_failed_auth (
+                  session->get_endpoint (), 400);
+                errno = EACCES;
+                return -1;
+            }
+#endif
             session->get_socket ()->event_handshake_failed_no_detail (
               session->get_endpoint (), EFAULT);
             return -1;
@@ -74,6 +82,12 @@ int zmq::null_mechanism_t::next_handshake_command (msg_t *msg_)
 
     if (_zap_reply_received && status_code != "200") {
         _error_command_sent = true;
+#ifdef ZMQ_HAVE_IROH
+        if (options.iroh.inbound && status_code == "300") {
+            errno = EACCES;
+            return -1;
+        }
+#endif
         if (status_code != "300") {
             const size_t status_code_len = 3;
             const int rc = msg_->init_size (
@@ -188,6 +202,10 @@ int zmq::null_mechanism_t::zap_msg_available ()
 
 zmq::mechanism_t::status_t zmq::null_mechanism_t::status () const
 {
+#ifdef ZMQ_HAVE_IROH
+    if (options.iroh.inbound && _error_command_sent)
+        return error;
+#endif
     if (_ready_command_sent && _ready_command_received)
         return ready;
 
@@ -199,5 +217,11 @@ zmq::mechanism_t::status_t zmq::null_mechanism_t::status () const
 
 void zmq::null_mechanism_t::send_zap_request ()
 {
+#ifdef ZMQ_HAVE_IROH
+    if (options.iroh.inbound) {
+        zap_client_t::send_zap_request ("IROH", 4, options.iroh.peer.data (), 32);
+        return;
+    }
+#endif
     zap_client_t::send_zap_request ("NULL", 4, NULL, NULL, 0);
 }

@@ -295,6 +295,11 @@ int zmq::options_t::setsockopt (int option_,
                                 const void *optval_,
                                 size_t optvallen_)
 {
+#ifdef ZMQ_HAVE_IROH
+    if (iroh_options_t::handles (option_)) {
+        return iroh.set (option_, optval_, optvallen_, false);
+    }
+#endif
     const bool is_int = (optvallen_ == sizeof (int));
     int value = 0;
     if (is_int)
@@ -939,6 +944,11 @@ int zmq::options_t::getsockopt (int option_,
                                 void *optval_,
                                 size_t *optvallen_) const
 {
+#ifdef ZMQ_HAVE_IROH
+    if (iroh_options_t::handles (option_)) {
+        return iroh.get (option_, optval_, optvallen_, false);
+    }
+#endif
     const bool is_int = (*optvallen_ == sizeof (int));
     int *value = static_cast<int *> (optval_);
 #if defined(ZMQ_ACT_MILITANT)

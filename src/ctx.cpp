@@ -232,8 +232,21 @@ int zmq::ctx_t::shutdown ()
     return 0;
 }
 
+#ifdef ZMQ_HAVE_IROH
+zmq::iroh_options_t zmq::ctx_t::iroh_defaults ()
+{
+    scoped_lock_t locker (_opt_sync);
+    return _iroh_defaults;
+}
+#endif
 int zmq::ctx_t::set (int option_, const void *optval_, size_t optvallen_)
 {
+#ifdef ZMQ_HAVE_IROH
+    if (iroh_options_t::handles (option_)) {
+        scoped_lock_t locker (_opt_sync);
+        return _iroh_defaults.set (option_, optval_, optvallen_, true);
+    }
+#endif
     const bool is_int = (optvallen_ == sizeof (int));
     int value = 0;
     if (is_int)
@@ -297,8 +310,14 @@ int zmq::ctx_t::set (int option_, const void *optval_, size_t optvallen_)
     return -1;
 }
 
-int zmq::ctx_t::get (int option_, void *optval_, const size_t *optvallen_)
+int zmq::ctx_t::get (int option_, void *optval_, size_t *optvallen_)
 {
+#ifdef ZMQ_HAVE_IROH
+    if (iroh_options_t::handles (option_)) {
+        scoped_lock_t locker (_opt_sync);
+        return _iroh_defaults.get (option_, optval_, optvallen_, true);
+    }
+#endif
     const bool is_int = (*optvallen_ == sizeof (int));
     int *value = static_cast<int *> (optval_);
 

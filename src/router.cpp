@@ -50,7 +50,11 @@ void zmq::router_t::xattach_pipe (pipe_t *pipe_,
 
     zmq_assert (pipe_);
 
-    if (_probe_router) {
+    if (_probe_router
+#ifdef ZMQ_HAVE_IROH
+        && pipe_->get_endpoint_pair ().identifier ().compare (0, 7, "iroh://") != 0
+#endif
+    ) {
         msg_t probe_msg;
         int rc = probe_msg.init ();
         errno_assert (rc == 0);
@@ -103,6 +107,9 @@ int zmq::router_t::xsetsockopt (int option_,
         case ZMQ_PROBE_ROUTER:
             if (is_int && value >= 0) {
                 _probe_router = (value != 0);
+#ifdef ZMQ_HAVE_IROH
+                options.iroh.probe = _probe_router;
+#endif
                 return 0;
             }
             break;
@@ -468,9 +475,15 @@ bool zmq::router_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
               lookup_out_pipe (routing_id);
 
             if (existing_outpipe) {
-                if (!_handover)
-                    //  Ignore peers with duplicate ID
+                if (!_handover) {
+#ifdef ZMQ_HAVE_IROH
+                    // Do not leave the duplicate attached as an anonymous peer.
+                    if (pipe_->get_endpoint_pair ().identifier ().compare (
+                          0, 7, "iroh://") == 0)
+                        pipe_->terminate (false);
+#endif
                     return false;
+                }
 
                 //  We will allow the new connection to take over this
                 //  routing id. Temporarily assign a new routing id to the

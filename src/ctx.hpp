@@ -51,6 +51,9 @@ class thread_ctx_t
   protected:
     //  Synchronisation of access to context options.
     mutex_t _opt_sync;
+#ifdef ZMQ_HAVE_IROH
+    iroh_options_t _iroh_defaults;
+#endif
 
   private:
     //  Thread parameters.
@@ -66,6 +69,10 @@ class thread_ctx_t
 class ctx_t ZMQ_FINAL : public thread_ctx_t
 {
   public:
+#ifdef ZMQ_HAVE_IROH
+    iroh_context_t iroh;
+    iroh_options_t iroh_defaults ();
+#endif
     //  Create the context object.
     ctx_t ();
 
@@ -89,7 +96,7 @@ class ctx_t ZMQ_FINAL : public thread_ctx_t
 
     //  Set and get context properties.
     int set (int option_, const void *optval_, size_t optvallen_);
-    int get (int option_, void *optval_, const size_t *optvallen_);
+    int get (int option_, void *optval_, size_t *optvallen_);
     int get (int option_);
 
     //  Create and destroy a socket.
