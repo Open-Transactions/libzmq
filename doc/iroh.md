@@ -11,9 +11,9 @@ headers and library from the same revision. Check `zmq_has("iroh")` at runtime.
 
 ## Build and test
 
-The opt-in CMake build requires a native Linux or macOS toolchain, C++11,
-CMake, Cargo and current stable Rust. The first build downloads dependencies
-pinned by `src/iroh/Cargo.lock`. The private Rust adapter links into libzmq.
+The opt-in CMake build requires a native Linux, macOS or Windows toolchain,
+C++11 or newer, CMake, Cargo and current stable Rust. The first build downloads
+dependencies pinned by `src/iroh/Cargo.lock`. The private Rust adapter links into libzmq.
 There is no separate Iroh daemon or iroh-c-ffi installation.
 
 ```sh
@@ -29,6 +29,27 @@ ctest --test-dir build-iroh -R '^test_iroh' --output-on-failure
 cmake --install build-iroh
 ```
 
+### Windows with MSVC
+
+Use a native x64 or ARM64 Developer PowerShell with the corresponding MSVC
+C++ tools, Windows SDK, Ninja and stable Rust MSVC toolchain. Check `rustc -vV`
+for the matching host architecture. Keep the build directory short. From the
+root of the fork's `iroh` branch, run
+
+```powershell
+cmake -S . -B build-iroh -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_DRAFTS=ON -DENABLE_IROH=ON -DBUILD_TESTS=ON -DWITH_DOCS=OFF -DWITH_PERF_TOOL=OFF -DENABLE_CPACK=OFF
+cmake --build build-iroh --target test_iroh libzmq-static iroh_ping --parallel 4
+ctest --test-dir build-iroh -R '^test_iroh' --output-on-failure
+cmake --build build-iroh --parallel 4
+cmake --install build-iroh --prefix "$PWD/prefix-iroh"
+```
+
+Start the demo with `& .\build-iroh\bin\iroh_ping.exe` in PowerShell.
+Use the single-quoted URI it prints. For a path containing spaces, use the
+PowerShell call operator `&` and quote the executable path separately.
+
+### Linking a consumer
+
 For multi-config generators use CMake 3.20 or later. Pass `--config Debug`
 or `--config Release` to both build and install, and use the same configuration
 with `ctest -C`. The Debug configuration uses Cargo's dev profile. The other
@@ -40,9 +61,11 @@ your application so that Cargo and CMake agree. macOS may ask whether to allow
 incoming connections when running network tests.
 
 For a downstream CMake project, set `ZeroMQ_DIR` to the installed
-`prefix-iroh/lib/cmake/ZeroMQ` directory. Use `find_package(ZeroMQ CONFIG REQUIRED)`
-and link the target `libzmq` or `libzmq-static`. Keep the companion
-`libzmq_iroh.a` with the static library. If compiling directly, define
+`prefix-iroh/lib/cmake/ZeroMQ` directory on Unix or `prefix-iroh/CMake` on MSVC.
+Use `find_package(ZeroMQ CONFIG REQUIRED)`
+and link the target `libzmq` or `libzmq-static`. Keep the matching companion
+archive (`zmq_iroh.lib` on MSVC, `libzmq_iroh.a` on Unix) with the static library.
+If compiling directly, define
 `ZMQ_BUILD_DRAFT_API` before including `zmq.h`. Iroh is disabled by default.
 The regular build needs no Rust toolchain.
 
@@ -123,8 +146,12 @@ Set **both** discovery and relay mode to zero on each side for direct-only use.
   and identity uses a local socket pair through ZMTP and ZAP. Distinct keys
   use QUIC even when they share a context.
 - Network connections use a nonblocking socket pair between the libzmq engine
-  and asynchronous Rust tasks. A context creates two Tokio workers on first
-  use. DHT bootstrap runs separately to keep blocking DNS off I/O threads.
+  and asynchronous Rust tasks. Windows uses a short-lived TCP listener
+  bound only to 127.0.0.1 to create each local socket pair. The adapter
+  checks both ends before exchanging data and drops the listener. The
+  network path between peers still uses Iroh QUIC. Local security software
+  must permit loopback connections.
+- A context creates two Tokio workers on first use. DHT bootstrap runs separately to keep blocking DNS off I/O threads.
   A node admits up to 128 concurrent TLS handshakes with a five-second
   deadline. After ALPN selection, each service has its own 128 pending
   admissions through ZMTP and ZAP. A zero ZMTP handshake
@@ -143,7 +170,7 @@ Set **both** discovery and relay mode to zero on each side for direct-only use.
   or is empty. PLAIN and CURVE settings remain available for other transports
   on a mixed socket. Raw streams are unsupported because they bypass ZMTP
   authorization.
-- This branch targets native POSIX CMake builds. Windows, cross-compilation,
-  packaging via Autotools and production WAN behavior need separate validation.
+- The transport targets native CMake builds. Cross-compilation, MinGW,
+  Autotools packaging and production WAN behavior need separate validation.
   For the complete regression suite run `ctest --test-dir build-iroh --output-on-failure`.
   For the Rust component run `cargo test --locked --manifest-path src/iroh/Cargo.toml --target-dir build-iroh/iroh`.
