@@ -9,7 +9,11 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#if defined(__ANDROID__) && __ANDROID_API__ < 28
+#include <unistd.h>
+#else
 #include <spawn.h>
+#endif
 #include <sys/wait.h>
 extern char **environ;
 #endif
@@ -582,8 +586,17 @@ static void legacy_greetings (char *program)
     CHECK (pid != -1);
 #else
     char *args[] = {program, hex, port, NULL};
+#if defined(__ANDROID__) && __ANDROID_API__ < 28
+    const pid_t pid = fork ();
+    CHECK (pid >= 0);
+    if (!pid) {
+        execve (program, args, environ);
+        _exit (127);
+    }
+#else
     pid_t pid;
     CHECK (posix_spawn (&pid, program, NULL, NULL, args, environ) == 0);
+#endif
 #endif
     for (int i = 0; i < 2; ++i) {
         CHECK (event (m, ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL)

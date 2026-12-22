@@ -270,7 +270,7 @@ endif()
 
 if(ENABLE_IROH)
   list(APPEND tests test_iroh)
-  set(legacy_peer "${IROH_TARGET_DIR}/${iroh_profile}/examples/legacy_greetings${CMAKE_EXECUTABLE_SUFFIX}")
+  set(legacy_peer "${IROH_TARGET_DIR}/${iroh_target_prefix}${iroh_profile}/examples/legacy_greetings${CMAKE_EXECUTABLE_SUFFIX}")
   add_custom_command(OUTPUT "${legacy_peer}"
     COMMAND ${iroh_build} --example legacy_greetings
     DEPENDS "${iroh_dir}/examples/legacy_greetings.rs" "${iroh_dir}/Cargo.toml" "${iroh_dir}/Cargo.lock"
