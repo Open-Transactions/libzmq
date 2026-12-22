@@ -170,7 +170,7 @@ async fn admit(
     let ready = match streams {
         Ok(Ok(streams)) => {
             let Some(node) = node.upgrade() else { return };
-            bridge(node, conn, streams).map(|mut ready| {
+            bridge(node, conn, streams).await.map(|mut ready| {
                 ready.control.admission = Some(permit);
                 ready
             })
@@ -196,6 +196,10 @@ pub(super) struct Control {
     admission: Option<tokio::sync::OwnedSemaphorePermit>,
     #[cfg(windows)]
     retiring: Option<tokio::sync::oneshot::Sender<Stream>>,
+    // Same-key peers have no bridge task. Retain the opposite half until
+    // this engine exits so an unread heartbeat cannot reset its final reads.
+    #[cfg(windows)]
+    _retired_peer: Option<tokio::sync::oneshot::Receiver<Stream>>,
     closing: Option<tokio::sync::oneshot::Sender<(tokio::time::Instant, i32)>>,
 }
 
@@ -232,12 +236,17 @@ unsafe extern "C" fn zmi_release(control: *mut Control) {
     drop(unsafe { Box::from_raw(control) });
 }
 
-fn bridge(
+async fn bridge(
     node: Arc<Node>,
     conn: Connection,
     (mut tx, mut rx): (iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
 ) -> Result<Ready, i32> {
     let peer = *conn.remote_id().as_bytes();
+    #[cfg(windows)]
+    let (stream, s) = tokio::task::spawn_blocking(pair)
+        .await
+        .map_err(|_| libc::EIO)??;
+    #[cfg(unix)]
     let (stream, s) = pair()?;
     let mut socket = platform::AsyncStream::from_std(s).map_err(errno)?;
     let (closing, deadline) = tokio::sync::oneshot::channel();
@@ -248,6 +257,8 @@ fn bridge(
         retiring: Some(retiring),
         closing: Some(closing),
         admission: None,
+        #[cfg(windows)]
+        _retired_peer: None,
     };
     // Retain the node until QUIC acknowledges the FIN. Port removal and
     // cancellation of incoming handshakes must not truncate queued writes.
@@ -322,15 +333,30 @@ impl Port {
                 .and_then(Weak::upgrade)
                 .ok_or(libc::ECONNREFUSED)?;
             let (stream, other) = pair()?;
+            #[cfg(windows)]
+            let (local_tx, remote_rx) = tokio::sync::oneshot::channel();
+            #[cfg(windows)]
+            let (remote_tx, local_rx) = tokio::sync::oneshot::channel();
             let local = Ready {
                 stream,
                 peer,
+                #[cfg(windows)]
+                control: Control {
+                    retiring: Some(local_tx),
+                    _retired_peer: Some(local_rx),
+                    ..Default::default()
+                },
+                #[cfg(unix)]
                 control: Control::default(),
             };
             let remote = Ready {
                 stream: other,
                 peer,
                 control: Control {
+                    #[cfg(windows)]
+                    retiring: Some(remote_tx),
+                    #[cfg(windows)]
+                    _retired_peer: Some(remote_rx),
                     admission: Some(
                         svc.pending
                             .clone()
@@ -366,7 +392,7 @@ impl Port {
                         .await
                         .map_err(|e| connect_error(e.into()))?;
                     let streams = conn.open_bi().await.map_err(|_| libc::ECONNRESET)?;
-                    bridge(node, conn, streams)
+                    bridge(node, conn, streams).await
                 };
                 tokio::select! {
                     _ = svc.cancel.cancelled() => {},

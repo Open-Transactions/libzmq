@@ -213,7 +213,13 @@ int zmq::tcp_write (fd_t s_, const void *data_, size_t size_)
     return nbytes;
 
 #else
-    ssize_t nbytes = send (s_, static_cast<const char *> (data_), size_, 0);
+#if defined ZMQ_HAVE_IROH && defined MSG_NOSIGNAL
+    // Android I/O threads do not mask SIGPIPE. The peer can retire during a write.
+    const int flags = MSG_NOSIGNAL;
+#else
+    const int flags = 0;
+#endif
+    ssize_t nbytes = send (s_, static_cast<const char *> (data_), size_, flags);
 
     //  Several errors are OK. When speculative write is being done we may not
     //  be able to write a single byte from the socket. Also, SIGSTOP issued

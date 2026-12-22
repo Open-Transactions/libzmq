@@ -87,7 +87,12 @@ impl Queue {
         {
             return false;
         }
-        items.push_back(item);
+        // EAGAIN and EINTR mean "no completion consumed" at the C boundary.
+        // A queued failure has consumed the wakeup and must trigger reconnect.
+        items.push_back(item.map_err(|e| match e {
+            libc::EAGAIN | libc::EINTR => libc::ECONNABORTED,
+            other => other,
+        }));
         true
     }
 
@@ -411,6 +416,23 @@ extern "C" fn zmi_tracing(enable: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_failures_never_alias_an_empty_queue() {
+        let (reader, signal) = platform::signals().unwrap();
+        let queue = Queue {
+            signal,
+            closed: AtomicBool::new(false),
+            items: Mutex::default(),
+        };
+        for e in [libc::EAGAIN, libc::EINTR, libc::ECONNREFUSED] {
+            assert!(queue.send(Err(e)));
+        }
+        for e in [libc::ECONNABORTED, libc::ECONNABORTED, libc::ECONNREFUSED] {
+            assert_eq!(queue.take(&reader).err(), Some(e));
+        }
+        assert_eq!(queue.take(&reader).err(), Some(libc::EAGAIN));
+    }
 
     #[test]
     fn one_wakeup_covers_a_full_queue_and_rearms() {

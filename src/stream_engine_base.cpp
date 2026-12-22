@@ -220,12 +220,19 @@ void zmq::stream_engine_base_t::unplug ()
 }
 
 #ifdef ZMQ_HAVE_IROH
-static void shutdown_iroh_bridge (zmq::fd_t fd)
+void zmq::stream_engine_base_t::shutdown_iroh_bridge ()
 {
 #ifdef ZMQ_HAVE_WINDOWS
-    shutdown (fd, SD_BOTH);
+    // Local Winsock shutdown need not wake a read poll. Bound rejection
+    // even when the peer stops reading and handshake timeouts are disabled.
+    begin_linger (1000);
+    if (!_has_handshake_timer) {
+        add_timer (1000, handshake_timer_id);
+        _has_handshake_timer = true;
+    }
+    shutdown (_s, SD_BOTH);
 #else
-    shutdown (fd, SHUT_RDWR);
+    shutdown (_s, SHUT_RDWR);
 #endif
 }
 
@@ -421,7 +428,7 @@ void zmq::stream_engine_base_t::out_event ()
     // Flush the ZMTP ERROR frame before retiring a rejected Iroh peer.
     if (_outsize == 0 && _options.iroh.inbound && _mechanism
         && _mechanism->status () == mechanism_t::error)
-        shutdown_iroh_bridge (_s);
+        shutdown_iroh_bridge ();
 #endif
 
     //  If we are still handshaking and there are no data
@@ -518,7 +525,7 @@ int zmq::stream_engine_base_t::next_handshake_command (msg_t *msg_)
     // The encoder treats -1 as backpressure. On a terminal denial make the
     // local bridge readable at EOF, even when handshake timers are disabled.
     if (rc == -1 && errno == EACCES && _options.iroh.inbound)
-        shutdown_iroh_bridge (_s);
+        shutdown_iroh_bridge ();
 #endif
 
     if (rc == 0)
