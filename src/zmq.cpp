@@ -9,6 +9,9 @@
 //  - Pieter Hintjens
 
 #include "precompiled.hpp"
+#if defined(__ANDROID__) && defined(ZMQ_HAVE_IROH)
+#include <jni.h>
+#endif
 #define ZMQ_TYPE_UNSAFE
 
 #include "macros.hpp"
@@ -152,6 +155,51 @@ int zmq_ctx_shutdown (void *ctx_)
     }
     return (static_cast<zmq::ctx_t *> (ctx_))->shutdown ();
 }
+
+#if defined(__ANDROID__) && defined(ZMQ_BUILD_DRAFT_API)
+#ifdef ZMQ_HAVE_IROH
+extern "C" int zmi_init_android (void *, void *);
+#endif
+int zmq_iroh_init_android (void *env_, void *application_)
+{
+#ifdef ZMQ_HAVE_IROH
+    JNIEnv *env = static_cast<JNIEnv *> (env_);
+    jobject app = static_cast<jobject> (application_);
+    JavaVM *vm = NULL;
+    if (!env || !app || env->GetJavaVM (&vm) != JNI_OK) {
+        errno = EINVAL;
+        return -1;
+    }
+    jclass type = env->FindClass ("android/app/Application");
+    if (!type) {
+        errno = EINVAL;
+        return -1;
+    }
+    const bool valid = env->IsInstanceOf (app, type);
+    env->DeleteLocalRef (type);
+    if (!valid) {
+        errno = EINVAL;
+        return -1;
+    }
+    jobject global = env->NewGlobalRef (app);
+    if (!global) {
+        errno = ENOMEM;
+        return -1;
+    }
+    const int rc = zmi_init_android (vm, global);
+    if (!rc)
+        return 0;
+    if (rc == -EBUSY)
+        env->DeleteGlobalRef (global);
+    errno = -rc;
+#else
+    LIBZMQ_UNUSED (env_);
+    LIBZMQ_UNUSED (application_);
+    errno = ENOTSUP;
+#endif
+    return -1;
+}
+#endif
 
 int zmq_ctx_set (void *ctx_, int option_, int optval_)
 {

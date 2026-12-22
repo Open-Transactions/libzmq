@@ -64,7 +64,17 @@ cmake --build build-android --target test_iroh
 ```
 
 For an x86-64 emulator, select `x86_64-linux-android` and `x86_64` in
-a separate build directory. The application needs Internet permission.
+a separate build directory. Declare `android.permission.INTERNET` and
+`android.permission.ACCESS_NETWORK_STATE`. From application startup, before
+the first Iroh bind or connect, call
+`zmq_iroh_init_android(env, application)` in JNI with the current thread's
+`JNIEnv *` and the `android.app.Application` object. Pass the actual application,
+never an Activity or the reserved argument to JNI_OnLoad. The adapter retains
+one process-lifetime global reference for DNS and network interface discovery.
+Repeated or late calls fail with EBUSY. Skip this function if another component
+already initialized the same Rust ndk-context. Native shell tests without a JVM
+can log caught missing-context panics and use fallback DNS. Keep Rust panic
+unwinding enabled for those tests.
 An emulator shell test does not exercise application permissions, device
 power management or network transitions in the background.
 

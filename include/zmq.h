@@ -663,6 +663,10 @@ ZMQ_EXPORT void zmq_threadclose (void *thread_);
 #define ZMQ_NORM_NUM_AUTOPARITY 123
 #define ZMQ_NORM_PUSH 124
 
+#ifdef __ANDROID__
+/* Pass JNIEnv * and an android.app.Application before the first Iroh endpoint. */
+ZMQ_EXPORT int zmq_iroh_init_android (void *env_, void *application_);
+#endif
 #define ZMQ_IROH_SECRETKEY 125
 #define ZMQ_IROH_PUBLICKEY 126
 #define ZMQ_IROH_DISCOVERY 127

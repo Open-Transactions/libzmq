@@ -320,6 +320,30 @@ unsafe extern "C" fn zmi_free(p: *mut Registry) {
         drop(unsafe { Box::from_raw(p) })
     }
 }
+// ndk-context permits one process-wide installation before the first reader.
+// Serialize that operation against endpoint startup, including native shells.
+#[cfg(target_os = "android")]
+static ANDROID_STARTED: Mutex<bool> = Mutex::new(false);
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zmi_init_android(
+    vm: *mut std::ffi::c_void,
+    app: *mut std::ffi::c_void,
+) -> i32 {
+    guard(|| {
+        let mut started = ANDROID_STARTED.lock();
+        if *started {
+            return Err(libc::EBUSY);
+        }
+        *started = true;
+        // SAFETY: the VM and application global reference live until process
+        // exit. The caller must not separately initialize ndk-context.
+        unsafe { iroh::dns::install_android_jni_context(vm, app) };
+        Ok(0)
+    })
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn zmi_open(
     reg: &Registry,
@@ -330,6 +354,10 @@ unsafe extern "C" fn zmi_open(
     fd: &mut Socket,
 ) -> i32 {
     guard(|| {
+        #[cfg(target_os = "android")]
+        {
+            *ANDROID_STARTED.lock() = true;
+        }
         let port = open(reg, c, unsafe { key.as_ref() }.copied(), unsafe {
             string(s)
         }?)?;
