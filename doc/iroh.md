@@ -48,7 +48,31 @@ Start the demo with `& .\build-iroh\bin\iroh_ping.exe` in PowerShell.
 Use the single-quoted URI it prints. For a path containing spaces, use the
 PowerShell call operator `&` and quote the executable path separately.
 
+### Android NDK
+
+Use a matching Rust target and NDK toolchain. For example, on a Linux host
+with `ANDROID_NDK_HOME` set, build the ARM64 library with
+
+```sh
+rustup target add aarch64-linux-android
+cmake -G Ninja -S . -B build-android -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+  -DENABLE_DRAFTS=ON -DENABLE_IROH=ON -DENABLE_CPACK=OFF \
+  -DBUILD_SHARED=OFF -DBUILD_STATIC=ON -DBUILD_TESTS=ON
+cmake --build build-android --target test_iroh
+```
+
+For an x86-64 emulator, select `x86_64-linux-android` and `x86_64` in
+a separate build directory. The application needs Internet permission.
+An emulator shell test does not exercise application permissions, device
+power management or network transitions in the background.
+
 ### Linking a consumer
+
+On Windows the Rust static library uses a release CRT even under the
+Cargo dev profile. Keep allocation and deallocation on the same side of
+the adapter boundary.
 
 For multi-config generators use CMake 3.20 or later. Pass `--config Debug`
 or `--config Release` to both build and install, and use the same configuration
@@ -170,7 +194,7 @@ Set **both** discovery and relay mode to zero on each side for direct-only use.
   or is empty. PLAIN and CURVE settings remain available for other transports
   on a mixed socket. Raw streams are unsupported because they bypass ZMTP
   authorization.
-- The transport targets native CMake builds. Cross-compilation, MinGW,
+- The transport supports native CMake builds and 64-bit Android. MinGW,
   Autotools packaging and production WAN behavior need separate validation.
   For the complete regression suite run `ctest --test-dir build-iroh --output-on-failure`.
   For the Rust component run `cargo test --locked --manifest-path src/iroh/Cargo.toml --target-dir build-iroh/iroh`.

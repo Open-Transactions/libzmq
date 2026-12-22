@@ -208,7 +208,7 @@ static void roundtrip (bool network)
     CHECK (!zmq_ctx_term (c));
 }
 static int event (void *monitor, int expected);
-static void zap (int status)
+static void zap (int status, int handshake = 0)
 {
     void *c = context (), *d = context (), *zap = sock (c, ZMQ_REP, 0);
     CHECK (!zmq_bind (zap, "inproc://zeromq.zap.01"));
@@ -216,7 +216,7 @@ static void zap (int status)
     void *m = sock (c, ZMQ_PAIR, 0);
     CHECK (!zmq_socket_monitor (router, "inproc://zap-monitor", ZMQ_EVENT_ALL));
     CHECK (!zmq_connect (m, "inproc://zap-monitor"));
-    set (router, ZMQ_HANDSHAKE_IVL, 0);
+    set (router, ZMQ_HANDSHAKE_IVL, handshake);
     CHECK (!zmq_bind (router, "iroh://*/test"));
     hint (dealer, router);
     set (dealer, ZMQ_RECONNECT_IVL, -1);
@@ -485,16 +485,18 @@ static void pending_shutdown ()
 }
 
 // Closing the sender must drain both libzmq's pipe and the QUIC bridge.
-// The receiver owns a separate context and remains alive throughout.
+// The receiver stays alive in both the network and same-key cases.
 static void close_after_send (int linger,
                               int count,
                               size_t bytes,
                               int delay,
                               bool multipart,
-                              bool warm = true)
+                              bool warm = true,
+                              bool self = false)
 {
-    void *a = context (), *b = context ();
-    void *sink = sock (a, ZMQ_PULL, 71), *source = sock (b, ZMQ_PUSH, 72);
+    void *a = context (), *b = self ? a : context ();
+    void *sink = sock (a, ZMQ_PULL, 71);
+    void *source = sock (b, ZMQ_PUSH, self ? 71 : 72);
     set (sink, ZMQ_RCVTIMEO, 6000);
     set (sink, ZMQ_RCVBUF, 65536);
     if (delay) {
@@ -530,7 +532,8 @@ static void close_after_send (int linger,
         send_frame (source, std::string (bytes, static_cast<char> (i + 1)),
                     multipart && i + 1 < count ? ZMQ_SNDMORE : 0);
     CHECK (!zmq_close (source));
-    CHECK (!zmq_ctx_term (b));
+    if (!self)
+        CHECK (!zmq_ctx_term (b));
     receiver.join ();
     CHECK (!zmq_close (sink));
     CHECK (!zmq_ctx_term (a));
@@ -625,6 +628,7 @@ int main (int argc, char **argv)
     RUN (close_after_send (10000, 2, 1024 * 1024, 2500, true));
     RUN (close_after_send (-1, 1, 512 * 1024, 0, false, false));
     RUN (close_after_send (5000, 100, 8192, 300, false, false));
+    RUN (close_after_send (5000, 100, 8192, 300, false, false, true));
     RUN (bounded_close (0));
     RUN (bounded_close (150));
     RUN (options_and_uris ());
@@ -633,6 +637,7 @@ int main (int argc, char **argv)
     RUN (zap (200));
     RUN (zap (300));
     RUN (zap (400));
+    RUN (zap (400, 30000));
     RUN (zap (500));
     RUN (enforce ());
     RUN (probe_router (false));

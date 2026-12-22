@@ -236,6 +236,13 @@ unsafe extern "C" fn zmi_release(control: *mut Control) {
     drop(unsafe { Box::from_raw(control) });
 }
 
+#[cfg(windows)]
+async fn windows_pair() -> Result<(Stream, Stream), i32> {
+    tokio::task::spawn_blocking(pair)
+        .await
+        .map_err(|_| libc::EIO)?
+}
+
 async fn bridge(
     node: Arc<Node>,
     conn: Connection,
@@ -243,9 +250,7 @@ async fn bridge(
 ) -> Result<Ready, i32> {
     let peer = *conn.remote_id().as_bytes();
     #[cfg(windows)]
-    let (stream, s) = tokio::task::spawn_blocking(pair)
-        .await
-        .map_err(|_| libc::EIO)??;
+    let (stream, s) = windows_pair().await?;
     #[cfg(unix)]
     let (stream, s) = pair()?;
     let mut socket = platform::AsyncStream::from_std(s).map_err(errno)?;
@@ -320,6 +325,49 @@ async fn bridge(
         control,
     })
 }
+fn publish_self_pair(
+    queue: &Queue,
+    svc: &Service,
+    peer: Key,
+    sockets: (Stream, Stream),
+) -> Result<(), i32> {
+    let (stream, other) = sockets;
+    #[cfg(windows)]
+    let (local_tx, remote_rx) = tokio::sync::oneshot::channel();
+    #[cfg(windows)]
+    let (remote_tx, local_rx) = tokio::sync::oneshot::channel();
+    let local = Ready {
+        stream,
+        peer,
+        #[cfg(windows)]
+        control: Control {
+            retiring: Some(local_tx),
+            _retired_peer: Some(local_rx),
+            ..Default::default()
+        },
+        #[cfg(unix)]
+        control: Control::default(),
+    };
+    let remote = Ready {
+        stream: other,
+        peer,
+        control: Control {
+            #[cfg(windows)]
+            retiring: Some(remote_tx),
+            #[cfg(windows)]
+            _retired_peer: Some(remote_rx),
+            admission: Some(
+                svc.pending
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| libc::ENOBUFS)?,
+            ),
+            ..Control::default()
+        },
+    };
+    queue.send_pair(local, &svc.queue, remote)
+}
+
 impl Port {
     pub fn dial(&self) -> Result<(), i32> {
         let peer = self.remote.ok_or(libc::EINVAL)?;
@@ -332,41 +380,27 @@ impl Port {
                 .get(&(peer, self.alpn.clone()))
                 .and_then(Weak::upgrade)
                 .ok_or(libc::ECONNREFUSED)?;
-            let (stream, other) = pair()?;
+            #[cfg(unix)]
+            return publish_self_pair(&self.service.queue, &svc, peer, pair()?);
             #[cfg(windows)]
-            let (local_tx, remote_rx) = tokio::sync::oneshot::channel();
-            #[cfg(windows)]
-            let (remote_tx, local_rx) = tokio::sync::oneshot::channel();
-            let local = Ready {
-                stream,
-                peer,
-                #[cfg(windows)]
-                control: Control {
-                    retiring: Some(local_tx),
-                    _retired_peer: Some(local_rx),
-                    ..Default::default()
-                },
-                #[cfg(unix)]
-                control: Control::default(),
-            };
-            let remote = Ready {
-                stream: other,
-                peer,
-                control: Control {
-                    #[cfg(windows)]
-                    retiring: Some(remote_tx),
-                    #[cfg(windows)]
-                    _retired_peer: Some(remote_rx),
-                    admission: Some(
-                        svc.pending
-                            .clone()
-                            .try_acquire_owned()
-                            .map_err(|_| libc::ENOBUFS)?,
-                    ),
-                    ..Control::default()
-                },
-            };
-            return self.service.queue.send_pair(local, &svc.queue, remote);
+            {
+                let caller = self.service.clone();
+                self.node.tasks.spawn_on(
+                    async move {
+                        let result = tokio::select! {
+                            _ = caller.cancel.cancelled() => return,
+                            sockets = windows_pair() => sockets,
+                        };
+                        if let Err(e) = result.and_then(|sockets| {
+                            publish_self_pair(&caller.queue, &svc, peer, sockets)
+                        }) {
+                            caller.queue.send(Err(e));
+                        }
+                    },
+                    &self.node.runtime,
+                );
+                return Ok(());
+            }
         }
         let mut target = EndpointAddr::new(PublicKey::from_bytes(&peer).map_err(|_| libc::EINVAL)?);
         if let Some(a) = self.direct {

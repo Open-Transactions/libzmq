@@ -226,11 +226,15 @@ void zmq::stream_engine_base_t::shutdown_iroh_bridge ()
     // Local Winsock shutdown need not wake a read poll. Bound rejection
     // even when the peer stops reading and handshake timeouts are disabled.
     begin_linger (1000);
+    if (_has_handshake_timer && _options.handshake_ivl > 1000) {
+        cancel_timer (handshake_timer_id);
+        _has_handshake_timer = false;
+    }
     if (!_has_handshake_timer) {
         add_timer (1000, handshake_timer_id);
         _has_handshake_timer = true;
     }
-    shutdown (_s, SD_BOTH);
+    shutdown (_s, SD_SEND);
 #else
     shutdown (_s, SHUT_RDWR);
 #endif
