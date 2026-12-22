@@ -243,6 +243,10 @@ fn open(reg: &Registry, c: &Config, remote: Option<Key>, service: &str) -> Resul
             {
                 return Err(libc::EADDRINUSE);
             }
+            #[cfg(target_os = "android")]
+            {
+                *ANDROID_STARTED.lock() = true;
+            }
             let n = Arc::new(Node::new(reg, profile.clone(), secret));
             nodes.insert(profile, Arc::downgrade(&n));
             n
@@ -332,6 +336,9 @@ unsafe extern "C" fn zmi_init_android(
     app: *mut std::ffi::c_void,
 ) -> i32 {
     guard(|| {
+        if vm.is_null() || app.is_null() {
+            return Err(libc::EINVAL);
+        }
         let mut started = ANDROID_STARTED.lock();
         if *started {
             return Err(libc::EBUSY);
@@ -354,10 +361,6 @@ unsafe extern "C" fn zmi_open(
     fd: &mut Socket,
 ) -> i32 {
     guard(|| {
-        #[cfg(target_os = "android")]
-        {
-            *ANDROID_STARTED.lock() = true;
-        }
         let port = open(reg, c, unsafe { key.as_ref() }.copied(), unsafe {
             string(s)
         }?)?;

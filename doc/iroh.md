@@ -71,8 +71,11 @@ the first Iroh bind or connect, call
 `JNIEnv *` and the `android.app.Application` object. Pass the actual application,
 never an Activity or the reserved argument to JNI_OnLoad. The adapter retains
 one process-lifetime global reference for DNS and network interface discovery.
-Repeated or late calls fail with EBUSY. Skip this function if another component
-already initialized the same Rust ndk-context. Native shell tests without a JVM
+Repeated or late calls fail with EBUSY. There must be exactly one owner of NDK initialization. If a Rust glue
+library already initializes the same ndk-context, skip this function.
+Calling two initializers can overwrite the process-wide reference. With
+panic-abort builds, missing or duplicate initialization can terminate the
+process. Use an exception-free JNI environment on the calling thread. Native shell tests without a JVM
 can log caught missing-context panics and use fallback DNS. Keep Rust panic
 unwinding enabled for those tests.
 An emulator shell test does not exercise application permissions, device

@@ -166,12 +166,15 @@ int zmq_iroh_init_android (void *env_, void *application_)
     JNIEnv *env = static_cast<JNIEnv *> (env_);
     jobject app = static_cast<jobject> (application_);
     JavaVM *vm = NULL;
-    if (!env || !app || env->GetJavaVM (&vm) != JNI_OK) {
+    // Leave any exception owned by the caller untouched.
+    if (!env || !app || env->ExceptionCheck ()
+        || env->GetJavaVM (&vm) != JNI_OK || !vm) {
         errno = EINVAL;
         return -1;
     }
     jclass type = env->FindClass ("android/app/Application");
     if (!type) {
+        env->ExceptionClear ();
         errno = EINVAL;
         return -1;
     }
@@ -183,13 +186,16 @@ int zmq_iroh_init_android (void *env_, void *application_)
     }
     jobject global = env->NewGlobalRef (app);
     if (!global) {
+        env->ExceptionClear ();
         errno = ENOMEM;
         return -1;
     }
     const int rc = zmi_init_android (vm, global);
     if (!rc)
         return 0;
-    if (rc == -EBUSY)
+    // ndk-context stores the pointer before checking for duplicate setup.
+    // Even after a caught panic the reference may be in use until exit.
+    if (rc != -EIO)
         env->DeleteGlobalRef (global);
     errno = -rc;
 #else
