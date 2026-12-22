@@ -71,10 +71,25 @@ pub(super) fn loopback_pair() -> io::Result<(TcpStream, TcpStream)> {
 #[cfg(any(windows, test))]
 fn finish_pair(listener: TcpListener, client: TcpStream) -> io::Result<(TcpStream, TcpStream)> {
     listener.set_nonblocking(true)?;
-    let (server, peer) = listener.accept()?;
-    if peer != client.local_addr()? || server.local_addr()? != client.peer_addr()? {
-        return Err(io::ErrorKind::ConnectionAborted.into());
-    }
+    let local = client.local_addr()?;
+    let remote = client.peer_addr()?;
+    // connect() may complete before the listener reports readiness.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let server = loop {
+        if std::time::Instant::now() >= until {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match listener.accept() {
+            Ok((s, peer)) if peer == local && s.local_addr()? == remote => break s,
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    server.set_nonblocking(false)?;
     client.set_nodelay(true)?;
     server.set_nodelay(true)?;
     Ok((client, server))
@@ -164,12 +179,11 @@ mod tests {
     fn a_different_loopback_client_cannot_supply_the_accepted_half() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        let _first = TcpStream::connect(address).unwrap();
+        let first = TcpStream::connect(address).unwrap();
         let ours = TcpStream::connect(address).unwrap();
-        assert_eq!(
-            finish_pair(listener, ours).unwrap_err().kind(),
-            io::ErrorKind::ConnectionAborted
-        );
+        let (client, server) = finish_pair(listener, ours).unwrap();
+        assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+        assert_ne!(server.peer_addr().unwrap(), first.local_addr().unwrap());
     }
 
     #[test]
@@ -178,8 +192,6 @@ mod tests {
         for side in [&left, &right] {
             assert!(side.local_addr().unwrap().ip().is_loopback());
             assert!(side.nodelay().unwrap());
-            // Darwin inherits nonblocking mode from the listener.
-            side.set_nonblocking(false).unwrap();
             side.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         }
         left.write_all(b"tail").unwrap();

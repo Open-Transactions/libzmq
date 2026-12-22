@@ -71,6 +71,9 @@ class stream_engine_base_t : public io_object_t, public i_engine
     int push_one_then_decode_and_push (msg_t *msg_);
 
     void set_handshake_timer ();
+#ifdef ZMQ_HAVE_IROH
+    void shutdown_iroh_bridge ();
+#endif
 
     virtual bool handshake () { return true; };
     virtual void plug_internal () {};
