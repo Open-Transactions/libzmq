@@ -4,7 +4,7 @@
 #ifdef ZMQ_HAVE_IROH
 #include "iroh.hpp"
 #include "clock.hpp"
-extern "C" void zmi_admitted (void *);
+#include <zmq_iroh.h>
 #endif
 #include <new>
 #include "macros.hpp"

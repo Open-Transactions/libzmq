@@ -35,6 +35,9 @@
 #include "tcp.hpp"
 #include "likely.hpp"
 #include "wire.hpp"
+#ifdef ZMQ_HAVE_IROH
+#include <zmq_iroh.h>
+#endif
 
 static std::string get_peer_address (zmq::fd_t s_)
 {
@@ -115,10 +118,6 @@ zmq::stream_engine_base_t::stream_engine_base_t (
     //  Put the socket into non-blocking mode.
     unblock_socket (_s);
 }
-
-#if defined ZMQ_HAVE_WINDOWS && defined ZMQ_HAVE_IROH
-extern "C" void zmi_retire (void *, zmq_fd_t);
-#endif
 
 zmq::stream_engine_base_t::~stream_engine_base_t ()
 {
@@ -245,7 +244,6 @@ void zmq::stream_engine_base_t::notify_iroh_eviction ()
     _socket->event_disconnected (_endpoint_uri_pair, _s);
 }
 
-extern "C" void zmi_linger (void *, int);
 void zmq::stream_engine_base_t::begin_linger (int linger_)
 {
     if (_options.iroh.stream)

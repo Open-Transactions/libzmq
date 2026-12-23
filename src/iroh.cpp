@@ -6,12 +6,7 @@
 #include "socket_base.hpp"
 #include "session_base.hpp"
 #include "zmtp_engine.hpp"
-
-extern "C" {
-int zmi_dial (void *);
-int zmi_take (void *, unsigned char *, void **, zmq_fd_t *);
-void zmi_release (void *);
-}
+#include <zmq_iroh.h>
 
 namespace zmq
 {

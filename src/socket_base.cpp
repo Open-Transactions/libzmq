@@ -4,7 +4,7 @@
 #ifdef ZMQ_HAVE_IROH
 #include "compat.hpp"
 #include "iroh.hpp"
-extern "C" int zmi_bound_port (void *);
+#include <zmq_iroh.h>
 #endif
 #include <new>
 #include <string>

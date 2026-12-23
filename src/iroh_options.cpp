@@ -3,26 +3,8 @@
 #include "options.hpp"
 #include <cstring>
 #include <cerrno>
+#include <zmq_iroh.h>
 
-extern "C" {
-struct zmi_config
-{
-    unsigned char secret[32];
-    int discovery, mode, handover, timeout, window;
-    const char *url, *addr, *relay;
-};
-int zmi_new (void **);
-void zmi_free (void *);
-int zmi_open (
-  void *, const zmi_config *, const unsigned char *, const char *, void **, zmq_fd_t *);
-void zmi_stop (void *);
-void zmi_drop (void *);
-void zmi_public (const unsigned char *, unsigned char *);
-bool zmi_valid_key (const unsigned char *);
-int zmi_valid_text (const char *, int);
-int zmi_url (const char *, char *, size_t);
-bool zmi_tracing (bool);
-}
 namespace zmq
 {
 static int fail (int code = EINVAL)

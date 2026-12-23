@@ -11,6 +11,7 @@
 #include "precompiled.hpp"
 #if defined(__ANDROID__) && defined(ZMQ_HAVE_IROH)
 #include <jni.h>
+#include <zmq_iroh.h>
 #endif
 #define ZMQ_TYPE_UNSAFE
 
@@ -157,9 +158,6 @@ int zmq_ctx_shutdown (void *ctx_)
 }
 
 #if defined(__ANDROID__) && defined(ZMQ_BUILD_DRAFT_API)
-#ifdef ZMQ_HAVE_IROH
-extern "C" int zmi_init_android (void *, void *);
-#endif
 int zmq_iroh_init_android (void *env_, void *application_)
 {
 #ifdef ZMQ_HAVE_IROH
